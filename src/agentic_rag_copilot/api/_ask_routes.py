@@ -96,11 +96,17 @@ async def ask(payload: AskRequest, loop: AgenticLoopServiceDep) -> AskResponse:
         LLMError: Propagated to the app-level 503 handler on LLM backend failures.
         EmbeddingError: Propagated to the app-level 503 handler on embedding backend failures.
     """
+    _logger.info(f"POST /ask started: query={payload.query!r} top_k={payload.top_k}")
     try:
-        return await loop.ask(payload)
+        response = await loop.ask(payload)
     except ValueError as exc:
         _logger.error(f"POST /ask failed synthesis or rewrite validation: {exc}")
         raise HTTPException(status_code=502, detail=_SYNTHESIS_ERROR_DETAIL) from exc
+    _logger.info(
+        f"POST /ask completed: iterations={response.iterations_taken} "
+        f"citations={len(response.citations)}"
+    )
+    return response
 
 
 @router.post(
@@ -153,12 +159,14 @@ async def _stream_sse_events(
     Yields:
         SSE-formatted event frames.
     """
+    _logger.info(f"POST /ask/stream started: query={payload.query!r} top_k={payload.top_k}")
     stream = loop.ask_stream(payload)
     try:
         async for event in stream:
             if await request.is_disconnected():
                 _logger.info("Client disconnected during POST /ask/stream; cancelling stream.")
                 return
+            _logger.info(f"POST /ask/stream event={event.type} iteration={event.iteration}")
             yield _format_sse(event.type, event.model_dump_json())
             if event.type == "error":
                 return

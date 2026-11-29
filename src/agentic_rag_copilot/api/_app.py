@@ -38,7 +38,7 @@ from agentic_rag_copilot.domain.protocols import (
     RerankerProtocol,
 )
 from agentic_rag_copilot.ingestion import IngestionPipeline, IngestionSettings
-from agentic_rag_copilot.logging import get_logger
+from agentic_rag_copilot.logging import get_logger, setup_logging
 from agentic_rag_copilot.services import RetrievalService
 
 from ._ask_routes import router as ask_router
@@ -87,6 +87,12 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        setup_logging()
+        _logger.info(
+            f"Starting Agentic RAG API (collection={ingest_settings.qdrant_collection!r}, "
+            f"llm_model={resolved_agent_settings.llm_model!r}, "
+            f"llm_think={resolved_agent_settings.llm_think!r})"
+        )
         async with (
             httpx.AsyncClient(timeout=_PROBE_TIMEOUT_SECONDS) as probe_client,
             _build_services(
@@ -288,7 +294,13 @@ async def _build_services(
                 langfuse_client=langfuse,
             )
             resolved_llm: LLMProtocol = (
-                llm if llm is not None else OllamaLLM(llm_client, model=agent_settings.llm_model)
+                llm
+                if llm is not None
+                else OllamaLLM(
+                    llm_client,
+                    model=agent_settings.llm_model,
+                    think=agent_settings.llm_think,
+                )
             )
             loop_service = AgenticLoopService(
                 retrieval_service=retrieval_service,

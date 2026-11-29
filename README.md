@@ -25,9 +25,9 @@ rewrites queries when needed, and attributes every answer with precise source ci
 
 ## Quickstart & Development Setup
 
-1. **Install dependencies (including development tools):**
+1. **Install dependencies (including development and UI tools):**
 ```bash
-uv sync --extra dev
+uv sync --extra dev --extra ui
 ```
 
 2. **Start the local Qdrant instance** (requires Docker):
@@ -118,6 +118,55 @@ just validate-agent --category multi_hop --reingest --output docs/validation/raw
 `RAG_MAX_LOOP_COUNT` caps the number of rewrites (a request makes at most `max_loop_count + 1`
 retrieve/grade passes). See [`docs/validation/milestone_4_agentic_loop.md`](docs/validation/milestone_4_agentic_loop.md)
 and [ADR-005](docs/adrs/ADR-005-agentic-loop.md).
+
+## API & UI
+
+Run Qdrant, the FastAPI backend, and the Streamlit UI together in one command (ensure Ollama is running with `nomic-embed-text` and `RAG_LLM_MODEL` pulled):
+
+```bash
+just dev
+```
+
+Or run each component separately:
+
+```bash
+# 1. Start Qdrant
+just qdrant-up
+
+# 2. Start the HTTP API (http://127.0.0.1:8000, Swagger UI at /docs)
+just run-api
+
+# 3. Start the Streamlit UI (talks strictly over HTTP; override URL via RAG_API_URL)
+just ui
+```
+
+Example `curl` calls for ingestion, JSON Q&A, and Server-Sent Events streaming:
+
+```bash
+# Ingest a PDF via multipart upload
+curl -X POST http://127.0.0.1:8000/ingest -F 'file=@e2e/data/paper-01.pdf;type=application/pdf'
+
+# Ask and wait for the complete JSON response
+curl -X POST http://127.0.0.1:8000/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "What is Retrieval-Augmented Generation?", "top_k": 5}'
+
+# Stream step-by-step progress events + cited answer over SSE
+curl -N -X POST http://127.0.0.1:8000/ask/stream \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "What is Retrieval-Augmented Generation?", "top_k": 5}'
+```
+
+Dedicated test runners in `justfile`:
+
+```bash
+just test-unit         # Fast unit tests only
+just test-integration  # Deterministic integration tests (no live Ollama required)
+just test-e2e          # End-to-end /ingest -> /ask/stream API tests
+just test-ollama       # Live-Ollama integration and E2E tests (-m ollama)
+```
+
+See [ADR-006](docs/adrs/ADR-006-api-and-streaming.md) and [`docs/validation/milestone_5_api_ui.md`](docs/validation/milestone_5_api_ui.md).
 
 ## Code Quality, Typechecking & Testing
 

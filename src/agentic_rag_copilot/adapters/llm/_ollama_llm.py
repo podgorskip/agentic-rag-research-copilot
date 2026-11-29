@@ -18,15 +18,24 @@ class _GenerateResponse(BaseModel):
 class OllamaLLM(LLMProtocol):
     """Generates text and structured output through the Ollama ``/api/generate`` endpoint."""
 
-    def __init__(self, client: httpx.AsyncClient, model: str = DEFAULT_LLM_MODEL) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        model: str = DEFAULT_LLM_MODEL,
+        *,
+        think: bool | None = None,
+    ) -> None:
         """Create the LLM adapter.
 
         Args:
             client: HTTP client configured with the Ollama base URL. The caller owns its lifecycle.
             model: Name of a generation model already pulled into Ollama.
+            think: Optional Ollama thinking toggle. When ``None`` (default), the ``think`` field
+                is omitted so non-thinking models (e.g. ``llama3.2``) do not return HTTP 400.
         """
         self._client = client
         self._model = model
+        self._think = think
 
     async def generate_text(self, prompt: str, system_prompt: str | None = None) -> str:
         """Generate a raw string response from the LLM.
@@ -79,6 +88,8 @@ class OllamaLLM(LLMProtocol):
         format_schema: dict[str, object] | None,
     ) -> str:
         payload: dict[str, object] = {"model": self._model, "prompt": prompt, "stream": False}
+        if self._think is not None:
+            payload["think"] = self._think
         if system_prompt is not None:
             payload["system"] = system_prompt
         if format_schema is not None:

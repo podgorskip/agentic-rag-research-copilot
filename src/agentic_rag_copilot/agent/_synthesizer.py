@@ -1,3 +1,4 @@
+import re
 from typing import Final
 
 from agentic_rag_copilot.domain.models import AgentState, Chunk, Citation, SynthesizedAnswer
@@ -6,22 +7,27 @@ from agentic_rag_copilot.logging import get_logger
 
 _logger = get_logger(__name__)
 
+_INLINE_CITATION_RE: Final[re.Pattern[str]] = re.compile(r"\[(\d+)\]")
+_FALLBACK_QUOTE_MAX_CHARS: Final[int] = 240
+
 _NO_CONTEXT_ANSWER: Final[str] = (
     "I could not find any information in the ingested sources to answer this question."
 )
 
 _SYSTEM_PROMPT: Final[str] = (
     "You are a research assistant answering questions strictly from the provided context "
-    "chunks. Each chunk is labelled with a bracketed number such as [1] and a chunk_id. "
-    "Write a concise answer that cites its supporting chunks inline using those bracketed "
-    "numbers, e.g. 'RAG uses a BERT-based retriever [1].' "
+    "chunks. Each chunk is labelled with a 1-based bracketed number such as [1] and a chunk_id. "
+    "Write a clear, complete 2-4 sentence answer (never just a single word or title) that cites "
+    "its supporting chunks inline using those bracketed numbers, e.g. "
+    "'RAG combines a parametric seq2seq model with a non-parametric Wikipedia index [1].' "
     "Whenever the context contains information that answers the question, you MUST populate "
     "the citations list with at least one entry (never return an empty citations list when "
     "supporting chunks are present). For every chunk you cite, add one entry to citations with: "
-    "chunk_id copied exactly from the chunk label, document_id and source_uri copied exactly "
-    "from the chunk label, and quote set to a short verbatim span from that chunk's text that "
-    "supports the claim. Never cite a chunk_id that is not listed in the context. If the context "
-    "does not contain the answer, say so plainly instead of guessing."
+    "chunk_id set to either the exact chunk_id or its 1-based number (e.g. '1'), document_id "
+    "and source_uri copied from the chunk label, and quote set to a short verbatim span from "
+    "that chunk's text that supports the claim. Never cite a chunk_id or number that is not "
+    "listed in the context. If the context does not contain the answer, say so plainly instead "
+    "of guessing."
 )
 
 
@@ -72,8 +78,96 @@ class AnswerSynthesizer:
             system_prompt=_SYSTEM_PROMPT,
         )
         chunks_by_id = {chunk.id: chunk for chunk in state.retrieved_chunks}
-        citations = [_ground_citation(citation, chunks_by_id) for citation in raw.citations]
-        return SynthesizedAnswer(answer=raw.answer, citations=citations)
+        citations = [
+            _ground_citation(citation, chunks_by_id, state.retrieved_chunks)
+            for citation in raw.citations
+        ]
+        if not citations:
+            citations = _recover_inline_citations(raw.answer, state.retrieved_chunks)
+            if citations:
+                _logger.info(
+                    f"Recovered {len(citations)} grounded citation(s) from inline markers."
+                )
+        answer = _renumber_inline_citations(raw.answer, state.retrieved_chunks, citations)
+        return SynthesizedAnswer(answer=answer, citations=citations)
+
+
+def _renumber_inline_citations(
+    answer: str,
+    ordered_chunks: list[Chunk],
+    citations: list[Citation],
+) -> str:
+    """Remap inline ``[n]`` prompt chunk indices to match 1-based positions in ``citations``.
+
+    Args:
+        answer: Generated answer text containing 1-based prompt chunk references.
+        ordered_chunks: Retrieved chunks in the 1-based order presented in the prompt.
+        citations: Grounded citations in their final display order.
+
+    Returns:
+        Answer text whose inline ``[n]`` markers align 1-to-1 with the ``citations`` list.
+    """
+    if not citations:
+        return answer
+    prompt_index_by_chunk_id = {chunk.id: idx for idx, chunk in enumerate(ordered_chunks, start=1)}
+    renumber_map: dict[int, int] = {}
+    for citation_idx, citation in enumerate(citations, start=1):
+        prompt_idx = prompt_index_by_chunk_id.get(citation.chunk_id)
+        if prompt_idx is not None and prompt_idx not in renumber_map:
+            renumber_map[prompt_idx] = citation_idx
+    if not renumber_map:
+        return answer
+
+    def _replace(match: re.Match[str]) -> str:
+        old_idx = int(match.group(1))
+        new_idx = renumber_map.get(old_idx)
+        return f"[{new_idx}]" if new_idx is not None else match.group(0)
+
+    return _INLINE_CITATION_RE.sub(_replace, answer)
+
+
+def _recover_inline_citations(answer: str, ordered_chunks: list[Chunk]) -> list[Citation]:
+    """Recover grounded citations from inline ``[n]`` markers when the LLM omits ``citations``.
+
+    Args:
+        answer: Generated answer text that may contain 1-based ``[n]`` references.
+        ordered_chunks: Retrieved chunks in the 1-based order presented in the prompt.
+
+    Returns:
+        Deduplicated list of grounded ``Citation`` objects in order of first appearance.
+    """
+    seen: set[int] = set()
+    recovered: list[Citation] = []
+    for match in _INLINE_CITATION_RE.finditer(answer):
+        idx = int(match.group(1))
+        if idx in seen or not (1 <= idx <= len(ordered_chunks)):
+            continue
+        seen.add(idx)
+        chunk = ordered_chunks[idx - 1]
+        recovered.append(
+            Citation(
+                chunk_id=chunk.id,
+                document_id=chunk.document_id,
+                source_uri=_source_uri(chunk),
+                quote=_chunk_excerpt(chunk.text),
+            )
+        )
+    return recovered
+
+
+def _chunk_excerpt(text: str) -> str:
+    """Return a compact, single-line excerpt of a chunk for fallback citation quotes.
+
+    Args:
+        text: Raw chunk text.
+
+    Returns:
+        Whitespace-normalized excerpt capped at ``_FALLBACK_QUOTE_MAX_CHARS`` characters.
+    """
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= _FALLBACK_QUOTE_MAX_CHARS:
+        return collapsed
+    return f"{collapsed[: _FALLBACK_QUOTE_MAX_CHARS - 1].rstrip()}…"
 
 
 def _source_uri(chunk: Chunk) -> str:
@@ -89,27 +183,67 @@ def _source_uri(chunk: Chunk) -> str:
     return value if isinstance(value, str) and value else chunk.document_id
 
 
-def _ground_citation(citation: Citation, chunks_by_id: dict[str, Chunk]) -> Citation:
+def _resolve_chunk(
+    raw_chunk_id: str,
+    chunks_by_id: dict[str, Chunk],
+    ordered_chunks: list[Chunk],
+) -> Chunk | None:
+    """Resolve a cited chunk by exact ID or 1-based prompt index (e.g. ``'1'`` or ``'[1]'``).
+
+    Args:
+        raw_chunk_id: Raw ``chunk_id`` emitted by the LLM.
+        chunks_by_id: Retrieved chunks keyed by ``Chunk.id``.
+        ordered_chunks: Retrieved chunks in the 1-based order presented in the prompt.
+
+    Returns:
+        Matching ``Chunk``, or ``None`` if neither exact ID nor valid 1-based index matches.
+    """
+    cleaned = raw_chunk_id.strip()
+    if cleaned in chunks_by_id:
+        return chunks_by_id[cleaned]
+    index_str = (
+        cleaned[1:-1].strip() if cleaned.startswith("[") and cleaned.endswith("]") else cleaned
+    )
+    if index_str.isdigit():
+        idx = int(index_str)
+        if 1 <= idx <= len(ordered_chunks):
+            return ordered_chunks[idx - 1]
+    return None
+
+
+def _ground_citation(
+    citation: Citation,
+    chunks_by_id: dict[str, Chunk],
+    ordered_chunks: list[Chunk],
+) -> Citation:
     """Validate a citation against the retrieved chunks and copy grounded identifiers.
+
+    Accepts either an exact ``Chunk.id`` or a 1-based chunk index (``"1"`` / ``"[1]"``),
+    normalizing ``chunk_id``, ``document_id``, and ``source_uri`` to the matched chunk.
 
     Args:
         citation: Citation emitted by the LLM.
         chunks_by_id: Retrieved chunks keyed by ``Chunk.id``.
+        ordered_chunks: Retrieved chunks in the 1-based order presented in the prompt.
 
     Returns:
-        Citation with ``document_id`` and ``source_uri`` taken from the cited chunk.
+        Citation with ``chunk_id``, ``document_id``, and ``source_uri`` taken from the cited chunk.
 
     Raises:
         ValueError: If ``citation.chunk_id`` does not match any retrieved chunk.
     """
-    chunk = chunks_by_id.get(citation.chunk_id)
+    chunk = _resolve_chunk(citation.chunk_id, chunks_by_id, ordered_chunks)
     if chunk is None:
         raise ValueError(
             f"LLM cited unknown chunk_id {citation.chunk_id!r}; "
             f"expected one of {sorted(chunks_by_id)}"
         )
     return citation.model_copy(
-        update={"document_id": chunk.document_id, "source_uri": _source_uri(chunk)}
+        update={
+            "chunk_id": chunk.id,
+            "document_id": chunk.document_id,
+            "source_uri": _source_uri(chunk),
+        }
     )
 
 

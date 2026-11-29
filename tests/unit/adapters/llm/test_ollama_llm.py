@@ -117,6 +117,25 @@ async def test_malformed_response_raises_llm_error(body: str) -> None:
         await llm_with(handler).generate_text("ping")
 
 
+@pytest.mark.parametrize("think", [False, True])
+async def test_generate_includes_think_when_configured(think: bool) -> None:
+    # Given
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"response": "ok"})
+
+    client = httpx.AsyncClient(base_url=BASE_URL, transport=httpx.MockTransport(handler))
+    llm = OllamaLLM(client, model="qwen3.5:4b", think=think)
+
+    # When
+    await llm.generate_text("ping")
+
+    # Then
+    assert json.loads(requests[0].content)["think"] is think
+
+
 async def test_generate_structured_raises_llm_error_on_schema_mismatch() -> None:
     # Given
     def handler(request: httpx.Request) -> httpx.Response:

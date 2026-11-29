@@ -159,7 +159,7 @@ async def _run(
                 reranker=FastEmbedReranker(model_name=_DEFAULT_RERANKER_MODEL),
                 langfuse_client=langfuse,
             )
-            llm = OllamaLLM(llm_client, model=agent.llm_model)
+            llm = OllamaLLM(llm_client, model=agent.llm_model, think=agent.llm_think)
 
             for idx, vq in enumerate(queries, start=1):
                 logger.info(f"[{idx}/{len(queries)}] ({vq.category}) {vq.text}")
