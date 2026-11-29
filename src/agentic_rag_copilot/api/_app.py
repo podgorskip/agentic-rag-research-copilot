@@ -1,16 +1,18 @@
 """FastAPI application factory. Builds every backing resource once, in the lifespan."""
 
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from typing import Final
 
 import httpx
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langfuse import Langfuse
 from qdrant_client import AsyncQdrantClient
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agentic_rag_copilot.adapters.embedding import OllamaEmbedder
 from agentic_rag_copilot.adapters.ingestion import (
@@ -47,7 +49,11 @@ from ._settings import APISettings
 _logger = get_logger(__name__)
 
 _PROBE_TIMEOUT_SECONDS: Final[float] = 2.0
+_MAX_ASK_BODY_BYTES: Final[int] = 64 * 1024
+_ASK_PATHS: Final[frozenset[str]] = frozenset({"/ask", "/ask/stream"})
 _UNAVAILABLE_DETAIL: Final[str] = "A backing service is unavailable; try again later"
+_INTERNAL_ERROR_DETAIL: Final[str] = "Internal server error"
+_ASK_TOO_LARGE_DETAIL: Final[str] = f"Request body exceeds the {_MAX_ASK_BODY_BYTES}-byte limit"
 
 
 def create_app(
@@ -106,12 +112,104 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(_AskBodyLimitMiddleware, max_bytes=_MAX_ASK_BODY_BYTES)
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
     app.add_exception_handler(EmbeddingError, _unavailable_handler)
     app.add_exception_handler(LLMError, _unavailable_handler)
-    app.add_api_route("/health", _health, methods=["GET"])
+    app.add_exception_handler(Exception, _internal_error_handler)
+    app.add_api_route(
+        "/health",
+        _health,
+        methods=["GET"],
+        summary="Check API and backing-service health",
+        tags=["Health"],
+    )
     app.include_router(ingest_router)
     app.include_router(ask_router)
     return app
+
+
+class _AskBodyLimitMiddleware:
+    """Pure ASGI middleware enforcing a fixed byte cap on ``POST /ask`` and ``/ask/stream``."""
+
+    def __init__(self, app: ASGIApp, *, max_bytes: int = _MAX_ASK_BODY_BYTES) -> None:
+        """Initialize the body-size guard middleware.
+
+        Args:
+            app: Downstream ASGI application.
+            max_bytes: Maximum accepted request body size in bytes.
+        """
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Reject oversized ``/ask`` or ``/ask/stream`` requests with HTTP 413 before parsing.
+
+        Args:
+            scope: ASGI connection scope.
+            receive: ASGI receive callable.
+            send: ASGI send callable.
+        """
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or scope.get("path") not in _ASK_PATHS
+        ):
+            await self._app(scope, receive, send)
+            return
+
+        declared_length = _parse_content_length(scope.get("headers", ()))
+        if declared_length > self._max_bytes:
+            response = JSONResponse(status_code=413, content={"detail": _ASK_TOO_LARGE_DETAIL})
+            await response(scope, receive, send)
+            return
+
+        buffered: list[bytes] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                await self._app(scope, receive, send)
+                return
+            chunk = bytes(message.get("body", b""))
+            total += len(chunk)
+            if total > self._max_bytes:
+                response = JSONResponse(status_code=413, content={"detail": _ASK_TOO_LARGE_DETAIL})
+                await response(scope, receive, send)
+                return
+            buffered.append(chunk)
+            if not message.get("more_body", False):
+                break
+
+        full_body = b"".join(buffered)
+        replayed = False
+
+        async def replay_receive() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": full_body, "more_body": False}
+            return await receive()
+
+        await self._app(scope, replay_receive, send)
+
+
+def _parse_content_length(headers: Iterable[tuple[bytes, bytes]]) -> int:
+    """Extract a non-negative integer ``Content-Length`` from raw ASGI headers.
+
+    Args:
+        headers: Iterable of raw ``(name, value)`` ASGI header pairs.
+
+    Returns:
+        Declared content length in bytes, or ``0`` if missing or invalid.
+    """
+    for name, value in headers:
+        if name.lower() == b"content-length":
+            try:
+                return max(0, int(value.decode("ascii")))
+            except (UnicodeDecodeError, ValueError):
+                return 0
+    return 0
 
 
 @asynccontextmanager
@@ -216,10 +314,53 @@ def _create_langfuse_client() -> Langfuse:
     return Langfuse(tracing_enabled=has_keys)
 
 
+async def _validation_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Format FastAPI request validation errors into the uniform ``{"detail": str}`` contract.
+
+    Args:
+        request: Incoming FastAPI request.
+        exc: Raised ``RequestValidationError``.
+
+    Returns:
+        HTTP 422 JSON response with a concise string ``detail``.
+    """
+    assert isinstance(exc, RequestValidationError)
+    parts: list[str] = []
+    for err in exc.errors():
+        loc = ".".join(str(part) for part in err.get("loc", ()) if part != "body")
+        msg = str(err.get("msg", "Invalid value"))
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    detail = "; ".join(parts) if parts else "Request validation failed"
+    _logger.warning(f"{request.method} {request.url.path} validation failed: {detail}")
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 async def _unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
-    """Map infrastructure failures to 503 without leaking the underlying error text."""
+    """Map infrastructure failures to 503 without leaking the underlying error text.
+
+    Args:
+        request: Incoming FastAPI request.
+        exc: Raised infrastructure exception.
+
+    Returns:
+        HTTP 503 JSON response with a generic string ``detail``.
+    """
     _logger.error(f"{request.method} {request.url.path} failed: {exc}")
     return JSONResponse(status_code=503, content={"detail": _UNAVAILABLE_DETAIL})
+
+
+async def _internal_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Catch unexpected unhandled exceptions and return 500 without leaking tracebacks.
+
+    Args:
+        request: Incoming FastAPI request.
+        exc: Unexpected exception raised while handling the request.
+
+    Returns:
+        HTTP 500 JSON response with a generic string ``detail``.
+    """
+    _logger.exception(f"Unhandled error in {request.method} {request.url.path}: {exc}")
+    return JSONResponse(status_code=500, content={"detail": _INTERNAL_ERROR_DETAIL})
 
 
 async def _health(probe: ProbeClientDep, ingest: IngestionSettingsDep) -> dict[str, object]:

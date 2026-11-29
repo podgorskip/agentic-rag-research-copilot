@@ -106,18 +106,22 @@ async def test_loop_multi_hop_question_requires_rewrites_and_stays_grounded(
     retrieval_service: RetrievalService,
     embedded_validation_chunks: list[Chunk],
 ) -> None:
-    """Verify a Milestone 03 ``multi_hop`` question takes more than one retrieve/grade pass.
+    """Verify a cross-section multi-hop question takes more than one retrieve/grade pass.
 
-    ``top_k=2`` keeps each hop narrow so the two halves of the question (frozen vs. fine-tuned
-    document encoder) are unlikely to both be covered by the first retrieval, forcing the loop
-    to rewrite and accumulate context across hops.
+    Combines two specific details that do not appear together in the abstract or any single
+    chunk of ``arXiv:2005.11401`` (RAG-Sequence thorough vs. fast decoding in Section 2.4 and
+    Jeopardy Question Generation human evaluation in Section 4.3 / Table 4) with ``top_k=1``,
+    forcing at least one rewrite and multi-hop chunk accumulation.
     """
     # Given
     max_loop_count = 3
     service, grader = _build_loop(ollama_llm, retrieval_service, max_loop_count)
     request = AskRequest(
-        query="What happens during RAG training when the document encoder is frozen vs fine-tuned?",
-        top_k=2,
+        query=(
+            "How does thorough decoding differ from fast decoding for RAG-Sequence, and what "
+            "did human evaluators find for RAG vs BART on Jeopardy Question Generation?"
+        ),
+        top_k=1,
     )
 
     # When

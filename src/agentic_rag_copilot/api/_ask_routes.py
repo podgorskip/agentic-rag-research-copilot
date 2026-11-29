@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import StreamingResponse
 
 from agentic_rag_copilot.agent import AgenticLoopService
-from agentic_rag_copilot.domain.models import AskRequest, AskResponse
+from agentic_rag_copilot.domain.models import AskRequest, AskResponse, ErrorResponse
 from agentic_rag_copilot.logging import get_logger
 
 from ._dependencies import AgenticLoopServiceDep
@@ -24,21 +24,21 @@ _SSE_HEADERS: Final[dict[str, str]] = {
 }
 
 _ASK_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
+    413: {
+        "model": ErrorResponse,
+        "description": "Request JSON body exceeds the 64 KiB limit.",
+    },
+    422: {
+        "model": ErrorResponse,
+        "description": "Invalid ``AskRequest`` payload (e.g., empty query or out-of-range top_k).",
+    },
     502: {
+        "model": ErrorResponse,
         "description": "The LLM produced an ungrounded or invalid answer.",
-        "content": {
-            "application/json": {
-                "example": {"detail": _SYNTHESIS_ERROR_DETAIL},
-            }
-        },
     },
     503: {
+        "model": ErrorResponse,
         "description": "A backing service (LLM, embedder, or vector store) is unavailable.",
-        "content": {
-            "application/json": {
-                "example": {"detail": "A backing service is unavailable; try again later"},
-            }
-        },
     },
 }
 
@@ -59,6 +59,14 @@ _ASK_STREAM_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
                 ),
             }
         },
+    },
+    413: {
+        "model": ErrorResponse,
+        "description": "Request JSON body exceeds the 64 KiB limit.",
+    },
+    422: {
+        "model": ErrorResponse,
+        "description": "Invalid ``AskRequest`` payload.",
     },
 }
 

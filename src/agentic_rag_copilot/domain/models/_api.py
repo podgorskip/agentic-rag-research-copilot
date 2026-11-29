@@ -31,6 +31,12 @@ class AskResponse(ImmutableModel):
     iterations_taken: int = Field(..., ge=1, description="Number of retrieval loops executed")
 
 
+class ErrorResponse(ImmutableModel):
+    """Uniform error payload returned by all HTTP error responses."""
+
+    detail: str = Field(..., description="Human-readable error message without internal tracebacks")
+
+
 class AgentEvent(ImmutableModel):
     """Streaming progress or terminal event emitted by ``AgenticLoopService.ask_stream``."""
 

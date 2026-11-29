@@ -15,11 +15,13 @@ _SYSTEM_PROMPT: Final[str] = (
     "chunks. Each chunk is labelled with a bracketed number such as [1] and a chunk_id. "
     "Write a concise answer that cites its supporting chunks inline using those bracketed "
     "numbers, e.g. 'RAG uses a BERT-based retriever [1].' "
-    "For every chunk you cite, add one entry to citations with: chunk_id copied exactly from "
-    "the chunk label, document_id and source_uri copied exactly from the chunk label, and "
-    "quote set to a short verbatim span from that chunk's text that supports the claim. "
-    "Never cite a chunk_id that is not listed in the context. If the context does not "
-    "contain the answer, say so plainly instead of guessing."
+    "Whenever the context contains information that answers the question, you MUST populate "
+    "the citations list with at least one entry (never return an empty citations list when "
+    "supporting chunks are present). For every chunk you cite, add one entry to citations with: "
+    "chunk_id copied exactly from the chunk label, document_id and source_uri copied exactly "
+    "from the chunk label, and quote set to a short verbatim span from that chunk's text that "
+    "supports the claim. Never cite a chunk_id that is not listed in the context. If the context "
+    "does not contain the answer, say so plainly instead of guessing."
 )
 
 
