@@ -17,6 +17,22 @@ typecheck:
 test:
     uv run pytest
 
+# Run unit tests only
+test-unit:
+    uv run pytest tests/unit --no-cov
+
+# Run integration tests (excluding live Ollama tests)
+test-integration:
+    uv run pytest tests/integration -m "not ollama" --no-cov
+
+# Run deterministic end-to-end API tests
+test-e2e:
+    uv run pytest tests/integration/api/test_end_to_end.py -m "not ollama" -v --no-cov
+
+# Run tests that require a live local Ollama server
+test-ollama:
+    uv run pytest -m ollama -v --no-cov
+
 # Lint code with ruff
 lint:
     uv run ruff check src tests
