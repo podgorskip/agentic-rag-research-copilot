@@ -3,13 +3,13 @@
 import hashlib
 import tempfile
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import anyio
 from fastapi import APIRouter, HTTPException, Request
 from starlette.datastructures import UploadFile
 
-from agentic_rag_copilot.domain.models import IngestRequest, IngestResponse
+from agentic_rag_copilot.domain.models import ErrorResponse, IngestRequest, IngestResponse
 from agentic_rag_copilot.ingestion import IngestionError, IngestionPipeline, detect_source_type
 from agentic_rag_copilot.logging import get_logger
 
@@ -25,8 +25,30 @@ _READ_CHUNK_BYTES: Final[int] = 1024 * 1024
 # Allowance for multipart framing (boundaries and headers) on top of the file itself.
 _MULTIPART_OVERHEAD_BYTES: Final[int] = 64 * 1024
 
+_INGEST_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
+    413: {
+        "model": ErrorResponse,
+        "description": "Uploaded file exceeds ``RAG_API_MAX_UPLOAD_BYTES``.",
+    },
+    422: {
+        "model": ErrorResponse,
+        "description": "Invalid request payload, unsupported source type, or ingestion failure.",
+    },
+    503: {
+        "model": ErrorResponse,
+        "description": "Embedding or vector-store service is unavailable.",
+    },
+}
 
-@router.post("/ingest", status_code=201, response_model=IngestResponse)
+
+@router.post(
+    "/ingest",
+    status_code=201,
+    response_model=IngestResponse,
+    summary="Ingest a PDF or HTML document via JSON URI or multipart upload",
+    tags=["Ingest"],
+    responses=_INGEST_RESPONSES,
+)
 async def ingest(
     request: Request, pipeline: IngestionPipelineDep, settings: ApiSettingsDep
 ) -> IngestResponse:
@@ -104,19 +126,24 @@ async def _store_upload(upload: UploadFile, max_bytes: int) -> Path:
 
     upload_dir = anyio.Path(tempfile.gettempdir()) / _UPLOAD_DIR_NAME
     await upload_dir.mkdir(parents=True, exist_ok=True)
-    async with anyio.NamedTemporaryFile(dir=str(upload_dir), suffix=suffix, delete=False) as staged:
-        staged_path = anyio.Path(str(staged.name))
-        try:
+    staged_path: anyio.Path | None = None
+    try:
+        async with anyio.NamedTemporaryFile(
+            dir=str(upload_dir), suffix=suffix, delete=False
+        ) as staged:
+            staged_path = anyio.Path(str(staged.name))
             while chunk := await upload.read(_READ_CHUNK_BYTES):
                 total += len(chunk)
                 if total > max_bytes:
                     raise _too_large(max_bytes)
                 digest.update(chunk)
                 await staged.write(chunk)
-        except BaseException:
+    except BaseException:
+        if staged_path is not None:
             await staged_path.unlink(missing_ok=True)
-            raise
+        raise
 
+    assert staged_path is not None
     stored = upload_dir / f"{digest.hexdigest()}{suffix}"
     await staged_path.replace(stored)
     return Path(stored)

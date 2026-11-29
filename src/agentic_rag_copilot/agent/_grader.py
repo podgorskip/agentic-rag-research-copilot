@@ -12,7 +12,8 @@ _SYSTEM_PROMPT: Final[str] = (
     "You are a strict relevance grader for a retrieval-augmented generation system. "
     "Evaluate whether the provided context chunks contain enough accurate information "
     "to answer the user's query. Return is_relevant=true only when the context is "
-    "sufficient to answer the query; otherwise return is_relevant=false. "
+    "sufficient to answer ALL parts of the query; if any part of a multi-part question "
+    "is not directly answered by the chunks, return is_relevant=false. "
     "Always provide a concise, non-empty explanation in reasoning stating what the "
     "context covers or what information is missing."
 )
