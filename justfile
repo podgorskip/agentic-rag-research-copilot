@@ -7,7 +7,7 @@ default:
 # Install Python and project dependencies
 install:
     uv python install
-    uv sync --extra dev
+    uv sync --extra dev --extra ui
 
 # Run type checking with pyright
 typecheck:
@@ -55,6 +55,27 @@ run:
 # Run the HTTP API (FastAPI) with auto-reload for development
 run-api:
     uv run uvicorn agentic_rag_copilot.api:create_app --factory --reload
+
+# Run the Streamlit UI (uses the optional 'ui' dependency group)
+ui:
+    uv run --extra ui streamlit run src/agentic_rag_copilot/ui/app.py
+
+# Start Qdrant, FastAPI backend, and Streamlit UI together locally
+[windows]
+dev: qdrant-up
+    $api = Start-Process -FilePath uv -ArgumentList 'run','uvicorn','agentic_rag_copilot.api:create_app','--factory','--reload' -NoNewWindow -PassThru; \
+    try { uv run --extra ui streamlit run src/agentic_rag_copilot/ui/app.py } \
+    finally { if ($api -and -not $api.HasExited) { taskkill /T /F /PID $api.Id 2>$null | Out-Null } }
+
+# Start Qdrant, FastAPI backend, and Streamlit UI together locally
+[unix]
+dev: qdrant-up
+    #!/usr/bin/env sh
+    set -eu
+    uv run uvicorn agentic_rag_copilot.api:create_app --factory --reload &
+    api_pid=$!
+    trap 'kill "$api_pid" 2>/dev/null || true' EXIT INT TERM
+    uv run --extra ui streamlit run src/agentic_rag_copilot/ui/app.py
 
 # Ingest sources using rag-ingest
 ingest +sources:

@@ -132,3 +132,106 @@ async def test_synthesize_propagates_llm_error() -> None:
     # When / Then
     with pytest.raises(LLMError, match="Ollama unreachable"):
         await AnswerSynthesizer(llm).synthesize(_state([_make_chunk("c1", "text")]))
+
+
+@pytest.mark.parametrize("cited_ref", ["1", "[1]"])
+async def test_synthesize_resolves_one_based_index_citations_to_real_chunk_id(
+    cited_ref: str,
+) -> None:
+    """Verify 1-based index citations (e.g. ``'1'`` or ``'[1]'``) map to the real ``chunk.id``."""
+    # Given
+    chunk = _make_chunk("sha256-real-chunk-id", "RAG uses DPR.", source_uri="https://arxiv.org/x")
+    llm = MockLLM(
+        structured_response=SynthesizedAnswer(
+            answer="RAG uses DPR [1].",
+            citations=[
+                Citation(
+                    chunk_id=cited_ref,
+                    document_id="wrong-doc",
+                    source_uri="wrong-uri",
+                    quote="RAG uses DPR.",
+                )
+            ],
+        )
+    )
+
+    # When
+    result = await AnswerSynthesizer(llm).synthesize(_state([chunk]))
+
+    # Then
+    assert len(result.citations) == 1
+    assert result.citations[0].chunk_id == "sha256-real-chunk-id"
+    assert result.citations[0].document_id == "doc-1"
+    assert result.citations[0].source_uri == "https://arxiv.org/x"
+
+
+async def test_synthesize_rejects_out_of_range_numeric_citation_index() -> None:
+    """Verify an out-of-range numeric index still raises ``ValueError``."""
+    # Given
+    llm = MockLLM(
+        structured_response=SynthesizedAnswer(
+            answer="Claim [99].",
+            citations=[Citation(chunk_id="99", document_id="doc-1", source_uri="p", quote="q")],
+        )
+    )
+
+    # When / Then
+    with pytest.raises(ValueError, match="unknown chunk_id '99'"):
+        await AnswerSynthesizer(llm).synthesize(_state([_make_chunk("c1", "text")]))
+
+
+async def test_synthesize_recovers_inline_citations_when_llm_returns_empty_list() -> None:
+    """Verify inline ``[n]`` markers populate grounded citations if the LLM leaves them empty."""
+    # Given
+    chunks = [
+        _make_chunk("c1", "First chunk text.", source_uri="rag.pdf"),
+        _make_chunk(
+            "c2", "RAG combines parametric and non-parametric memory.", source_uri="rag.pdf"
+        ),
+    ]
+    llm = MockLLM(
+        structured_response=SynthesizedAnswer(
+            answer="RAG combines memory types [2] and repeats [2] and ignores [99].",
+            citations=[],
+        )
+    )
+
+    # When
+    result = await AnswerSynthesizer(llm).synthesize(_state(chunks))
+
+    # Then
+    assert result.answer == "RAG combines memory types [1] and repeats [1] and ignores [99]."
+    assert result.citations == [
+        Citation(
+            chunk_id="c2",
+            document_id="doc-1",
+            source_uri="rag.pdf",
+            quote="RAG combines parametric and non-parametric memory.",
+        )
+    ]
+
+
+async def test_synthesize_renumbers_inline_markers_to_match_citation_list_order() -> None:
+    """Verify inline prompt indices like ``[2]``/``[3]`` are renumbered to ``[1]``/``[2]``."""
+    # Given
+    chunks = [
+        _make_chunk("c1", "Unused first chunk.", source_uri="rag.pdf"),
+        _make_chunk("c2", "Parametric memory.", source_uri="rag.pdf"),
+        _make_chunk("c3", "Non-parametric memory.", source_uri="rag.pdf"),
+    ]
+    llm = MockLLM(
+        structured_response=SynthesizedAnswer(
+            answer="Combines parametric [2] and non-parametric [3] memory.",
+            citations=[
+                Citation(chunk_id="c2", document_id="doc-1", source_uri="rag.pdf", quote="Param"),
+                Citation(chunk_id="c3", document_id="doc-1", source_uri="rag.pdf", quote="Non-p"),
+            ],
+        )
+    )
+
+    # When
+    result = await AnswerSynthesizer(llm).synthesize(_state(chunks))
+
+    # Then
+    assert result.answer == "Combines parametric [1] and non-parametric [2] memory."
+    assert [c.chunk_id for c in result.citations] == ["c2", "c3"]

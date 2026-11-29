@@ -1,5 +1,6 @@
 """``POST /ingest``: ingest a source given as a JSON URI or as a multipart PDF/HTML upload."""
 
+import contextlib
 import hashlib
 import tempfile
 from pathlib import Path
@@ -96,19 +97,23 @@ async def _ingest_upload(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     stored = await _store_upload(upload, settings.max_upload_bytes)
+    _logger.info(f"POST /ingest multipart upload filename={upload.filename!r} type={source_type}")
     try:
         return await _ingest_source(
             IngestRequest(source_uri=str(stored), source_type=source_type), pipeline
         )
     finally:
         await anyio.Path(stored).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            await anyio.Path(stored.parent).rmdir()
 
 
 async def _store_upload(upload: UploadFile, max_bytes: int) -> Path:
-    """Stream an upload to disk under a content-addressed name, so re-uploads keep their ID.
+    """Stream an upload to disk under a content-addressed directory keeping its original filename.
 
-    The loaders derive the document ID from the source path, so naming the file by its SHA-256
-    makes uploading the same bytes twice address the same document.
+    The loaders derive the document ID from the source path, so placing the sanitized filename
+    under its SHA-256 directory keeps re-uploads of the same file idempotent while preserving
+    a readable filename for citations.
 
     Args:
         upload: The uploaded file.
@@ -120,7 +125,8 @@ async def _store_upload(upload: UploadFile, max_bytes: int) -> Path:
     Raises:
         HTTPException: 413 when the upload exceeds ``max_bytes``.
     """
-    suffix = Path(upload.filename or "").suffix.lower()
+    safe_name = Path(upload.filename or "upload").name
+    suffix = Path(safe_name).suffix.lower()
     digest = hashlib.sha256()
     total = 0
 
@@ -144,14 +150,16 @@ async def _store_upload(upload: UploadFile, max_bytes: int) -> Path:
         raise
 
     assert staged_path is not None
-    stored = upload_dir / f"{digest.hexdigest()}{suffix}"
+    content_dir = upload_dir / digest.hexdigest()
+    await content_dir.mkdir(parents=True, exist_ok=True)
+    stored = content_dir / safe_name
     await staged_path.replace(stored)
     return Path(stored)
 
 
 async def _ingest_source(request: IngestRequest, pipeline: IngestionPipeline) -> IngestResponse:
     try:
-        return await pipeline.ingest(request)
+        response = await pipeline.ingest(request)
     except IngestionError as exc:
         _logger.warning(f"Ingestion failed for {request.source_type}: {exc}")
         # The stage is named but the underlying reason and source path are not echoed back.
@@ -159,6 +167,11 @@ async def _ingest_source(request: IngestRequest, pipeline: IngestionPipeline) ->
             status_code=422,
             detail=f"Ingestion failed during the {exc.stage} stage",
         ) from exc
+    _logger.info(
+        f"POST /ingest succeeded: type={request.source_type} "
+        f"doc={response.document_id[:12]} chunks={response.chunks_created}"
+    )
+    return response
 
 
 def _too_large(max_bytes: int) -> HTTPException:

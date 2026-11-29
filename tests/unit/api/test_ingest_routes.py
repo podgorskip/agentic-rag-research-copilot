@@ -65,7 +65,7 @@ def test_multipart_upload_is_ingested_from_a_stored_file(
     # Then
     assert response.status_code == 201
     (request,) = pipeline.requests
-    assert request.source_uri.endswith(".pdf")
+    assert Path(request.source_uri).name == "paper.pdf"
     assert request.source_type.value == "pdf"
 
 

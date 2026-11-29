@@ -251,6 +251,10 @@ class AgenticLoopService:
             start = time.perf_counter()
             result = await self._grader.grade(state)
             latency_ms = (time.perf_counter() - start) * 1000
+            _logger.info(
+                f"Pass {iteration} grade: is_relevant={result.is_relevant} "
+                f"latency_ms={latency_ms:.0f} reasoning={result.reasoning!r}"
+            )
             span.update(
                 output={"is_relevant": result.is_relevant, "reasoning": result.reasoning},
                 metadata={
@@ -279,6 +283,10 @@ class AgenticLoopService:
             start = time.perf_counter()
             rewritten = await self._rewriter.rewrite(state, reasoning=reasoning)
             latency_ms = (time.perf_counter() - start) * 1000
+            _logger.info(
+                f"Rewrite {state.loop_count + 1}: {state.current_query!r} -> {rewritten!r} "
+                f"(latency_ms={latency_ms:.0f})"
+            )
             is_repeat = rewritten in state.query_history
             if is_repeat:
                 _logger.warning(f"Rewriter repeated a previous query: {rewritten!r}")
@@ -312,6 +320,9 @@ class AgenticLoopService:
             start = time.perf_counter()
             answer = await self._synthesizer.synthesize(state)
             latency_ms = (time.perf_counter() - start) * 1000
+            _logger.info(
+                f"Generate completed: citations={len(answer.citations)} latency_ms={latency_ms:.0f}"
+            )
             span.update(
                 output={"answer": answer.answer, "citation_count": len(answer.citations)},
                 metadata={"latency_ms": latency_ms, "citation_count": len(answer.citations)},
