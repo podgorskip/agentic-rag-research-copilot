@@ -9,6 +9,7 @@ _logger = get_logger(__name__)
 
 _INLINE_CITATION_RE: Final[re.Pattern[str]] = re.compile(r"\[(\d+)\]")
 _FALLBACK_QUOTE_MAX_CHARS: Final[int] = 240
+_MAX_SYNTHESIS_ATTEMPTS: Final[int] = 2
 
 _NO_CONTEXT_ANSWER: Final[str] = (
     "I could not find any information in the ingested sources to answer this question."
@@ -72,22 +73,30 @@ class AnswerSynthesizer:
             f"Synthesizing answer from {len(state.retrieved_chunks)} chunk(s) for query: "
             f"{state.original_query!r}"
         )
-        raw = await self._llm.generate_structured(
-            _build_prompt(state),
-            SynthesizedAnswer,
-            system_prompt=_SYSTEM_PROMPT,
-        )
         chunks_by_id = {chunk.id: chunk for chunk in state.retrieved_chunks}
-        citations = [
-            _ground_citation(citation, chunks_by_id, state.retrieved_chunks)
-            for citation in raw.citations
-        ]
-        if not citations:
-            citations = _recover_inline_citations(raw.answer, state.retrieved_chunks)
+        raw = SynthesizedAnswer(answer=_NO_CONTEXT_ANSWER, citations=[])
+        citations: list[Citation] = []
+        for attempt in range(1, _MAX_SYNTHESIS_ATTEMPTS + 1):
+            raw = await self._llm.generate_structured(
+                _build_prompt(state),
+                SynthesizedAnswer,
+                system_prompt=_SYSTEM_PROMPT,
+            )
+            citations = [
+                _ground_citation(citation, chunks_by_id, state.retrieved_chunks)
+                for citation in raw.citations
+            ]
+            if not citations:
+                citations = _recover_inline_citations(raw.answer, state.retrieved_chunks)
+                if citations:
+                    _logger.info(
+                        f"Recovered {len(citations)} grounded citation(s) from inline markers."
+                    )
             if citations:
-                _logger.info(
-                    f"Recovered {len(citations)} grounded citation(s) from inline markers."
-                )
+                break
+            _logger.warning(
+                f"Synthesis attempt {attempt}/{_MAX_SYNTHESIS_ATTEMPTS} produced no citations."
+            )
         answer = _renumber_inline_citations(raw.answer, state.retrieved_chunks, citations)
         return SynthesizedAnswer(answer=answer, citations=citations)
 

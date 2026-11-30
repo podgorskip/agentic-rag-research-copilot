@@ -60,6 +60,7 @@ class _FakeStreamlit:
         top_k: int = 5,
     ) -> None:
         self.sidebar = _FakeContext()
+        self.session_state: dict[str, Any] = {}
         self._uploaded = uploaded
         self._upload_clicked = upload_clicked
         self._text_inputs = iter(text_inputs or [""])
@@ -107,7 +108,7 @@ class _FakeStreamlit:
     def text_input(self, _label: str, **_kwargs: Any) -> str:
         return next(self._text_inputs, "")
 
-    def selectbox(self, _label: str, _options: list[str]) -> str:
+    def selectbox(self, _label: str, _options: list[str], **_kwargs: Any) -> str:
         return self._source_type
 
     def slider(self, _label: str, **_kwargs: Any) -> int:
@@ -161,7 +162,9 @@ class _FakeApiClient:
         self.url_calls: list[tuple[str, str]] = []
         self.ask_calls: list[tuple[str, int]] = []
 
-    def ingest_file(self, filename: str, content: bytes) -> IngestResult:
+    def ingest_file(
+        self, filename: str, content: bytes, content_type: str = "application/pdf"
+    ) -> IngestResult:
         self.file_calls.append((filename, content))
         if self._ingest_error is not None:
             raise self._ingest_error

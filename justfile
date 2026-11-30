@@ -48,10 +48,6 @@ format-check:
 # Run all checks (lint, format-check, typecheck, test)
 check: lint format-check typecheck test
 
-# Run the main application
-run:
-    uv run python src/main.py
-
 # Run the HTTP API (FastAPI) with auto-reload for development
 run-api:
     uv run uvicorn agentic_rag_copilot.api:create_app --factory --reload
@@ -89,9 +85,13 @@ validate-retrieval *args:
 validate-agent *args:
     uv run python scripts/validate_agentic_loop.py {{args}}
 
-# Run the predefined e2e ingestion + retrieval scenario (PDFs + Wikipedia pages)
+# Full-stack e2e: API + Qdrant + Ollama, ingest sample PDFs, ask and stream answers
 e2e:
     ./e2e/run.sh
+
+# Retrieval-only benchmark (PDFs + Wikipedia pages)
+e2e-retrieval:
+    ./e2e/run_retrieval.sh
 
 # Start Qdrant vector database
 qdrant-up:

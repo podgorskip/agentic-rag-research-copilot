@@ -23,7 +23,18 @@ rewrites queries when needed, and attributes every answer with precise source ci
 - Qdrant running locally: `docker run -p 6333:6333 qdrant/qdrant`
 - Ollama running locally (or set `RAG_LLM_PROVIDER=openai`)
 
-## Quickstart & Development Setup
+## One-command setup
+
+```bash
+git clone <repo-url> && cd agentic-rag-copilot
+./scripts/install.sh   # apt packages, Docker, uv, just, Ollama (+ models), deps, Qdrant, config/.env
+just dev               # API on :8000, Streamlit UI on :8501
+just e2e               # full-stack check: ingest sample PDFs, ask + stream answers
+```
+
+Re-login after the first run if Docker was just installed, so `docker` works without `sudo`.
+
+## Quickstart & Development Setup (manual)
 
 1. **Install dependencies (including development and UI tools):**
 ```bash

@@ -99,7 +99,7 @@ def _create_langfuse_client() -> Langfuse:
     Returns:
         A ``Langfuse`` client with tracing enabled only if credentials are configured.
     """
-    load_dotenv("../config/.env")
+    load_dotenv(Path(__file__).resolve().parent.parent / "config" / ".env")
     has_keys = bool(os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"))
     return Langfuse(tracing_enabled=has_keys)
 

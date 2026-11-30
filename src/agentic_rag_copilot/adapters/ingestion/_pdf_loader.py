@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import urllib.request
 from pathlib import Path
 from typing import Any, cast
 
@@ -17,14 +18,25 @@ class PyMuPDFLoader(DocumentLoaderProtocol):
         return await asyncio.to_thread(self._sync_load, source_uri)
 
     @staticmethod
+    def _download(url: str) -> bytes:
+        """Fetch a remote PDF into memory."""
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as response:
+            return response.read()
+
+    @staticmethod
     def _sync_load(source_uri: str) -> Document:
         """Synchronous implementation isolated to a worker thread."""
-        path = Path(source_uri)
-        if not path.exists():
+        is_url = source_uri.startswith(("http://", "https://"))
+        if not is_url and not Path(source_uri).exists():
             raise FileNotFoundError(f"PDF file not found at: {source_uri}")
 
         try:
-            with pymupdf.open(str(path)) as doc:
+            if is_url:
+                doc_ctx = pymupdf.open(stream=PyMuPDFLoader._download(source_uri), filetype="pdf")
+            else:
+                doc_ctx = pymupdf.open(source_uri)
+            with doc_ctx as doc:
                 text_pages: list[str] = []
                 for page in doc:
                     text_pages.append(str(page.get_text("text")))

@@ -99,6 +99,10 @@ def embedded_validation_chunks() -> list[Chunk]:
     Returns:
         List of embedded ``Chunk`` instances.
     """
+    if not _VALIDATION_PDF_PATH.is_file():
+        pytest.skip(f"{_VALIDATION_PDF_PATH} missing; run 'just validate-retrieval' to cache it")
+    if not ollama_is_reachable():
+        pytest.skip(f"Ollama is not reachable at {AGENT_SETTINGS.ollama_url}")
     return asyncio.run(_load_and_embed_validation_chunks())
 
 

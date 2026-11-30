@@ -9,6 +9,7 @@ import streamlit as st
 from agentic_rag_copilot.logging import setup_logging
 from agentic_rag_copilot.ui._client import ApiClient, ApiClientError, IngestResult, StreamEvent
 
+_LAST_ANSWER_KEY: Final[str] = "last_answer"
 _STEP_LABELS: Final[dict[str, str]] = {
     "retrieve": "Retrieving…",
     "grade": "Grading context…",
@@ -78,14 +79,17 @@ def _render_sidebar(client: ApiClient) -> None:
     with st.sidebar:
         st.header("Ingest Sources")
 
-        st.subheader("Upload PDF")
-        uploaded: Any = st.file_uploader("Choose a PDF file", type=["pdf"])
+        st.subheader("Upload file")
+        uploaded: Any = st.file_uploader("Choose a PDF or HTML file", type=["pdf", "html", "htm"])
         if st.button("Upload & Ingest", disabled=uploaded is None):
             try:
-                with st.spinner("Ingesting PDF…"):
+                with st.spinner("Ingesting file…"):
                     result: IngestResult = client.ingest_file(
                         str(uploaded.name),
                         bytes(uploaded.getvalue()),
+                        "application/pdf"
+                        if str(uploaded.name).lower().endswith(".pdf")
+                        else "text/html",
                     )
                 st.success(
                     f"Ingested {result.chunks_created} chunks (doc: {result.document_id[:12]}…)"
@@ -101,7 +105,9 @@ def _render_sidebar(client: ApiClient) -> None:
                 placeholder="https://arxiv.org/pdf/2005.11401",
                 autocomplete="off",
             )
-            source_type: str = st.selectbox("Type", ["html", "pdf"])
+            source_type: str = st.selectbox(
+                "Type", ["html", "pdf"], help="Use 'pdf' for direct PDF links such as arXiv."
+            )
             submitted: bool = st.form_submit_button("Ingest URL")
             if submitted and url.strip():
                 try:
@@ -130,6 +136,7 @@ def _render_query_area(client: ApiClient) -> None:
         submitted: bool = st.form_submit_button("Ask")
 
     if not submitted:
+        _render_previous_answer()
         return
     if not query.strip():
         st.warning("Please enter a question.")
@@ -158,11 +165,20 @@ def _render_query_area(client: ApiClient) -> None:
         return
 
     if answer_payload is None:
+        st.error("The server closed the stream without an answer. Please try again.")
         return
 
-    answer_text = str(answer_payload.get("answer", ""))
-    st.write_stream(_chunk_text(answer_text))
+    st.session_state[_LAST_ANSWER_KEY] = answer_payload
+    st.write_stream(_chunk_text(str(answer_payload.get("answer", ""))))
+    _render_citations(answer_payload)
 
+
+def _render_citations(answer_payload: dict[str, Any]) -> None:
+    """Render the citation list of an answer payload.
+
+    Args:
+        answer_payload: ``answer`` event payload from the stream.
+    """
     st.subheader("Citations")
     raw_citations: Any = answer_payload.get("citations", [])
     if not raw_citations:
@@ -172,6 +188,14 @@ def _render_query_area(client: ApiClient) -> None:
         source_label = _format_source_label(str(citation.get("source_uri", "")))
         quote = str(citation.get("quote", ""))
         st.markdown(f"**[{idx}]** `{source_label}`  \n> {quote}")
+
+
+def _render_previous_answer() -> None:
+    """Re-display the last answer so it survives Streamlit reruns (e.g. after an ingest)."""
+    previous: Any = st.session_state.get(_LAST_ANSWER_KEY)
+    if previous:
+        st.markdown(str(previous.get("answer", "")))
+        _render_citations(previous)
 
 
 def main() -> None:
