@@ -104,3 +104,7 @@ qdrant-down:
 # View Qdrant logs
 qdrant-logs:
     docker compose logs -f qdrant
+
+# Ragas evaluation (faithfulness, context recall, recall@k) of the agentic pipeline
+evaluate *args:
+    uv run --extra eval python scripts/evaluate_ragas.py {{args}}

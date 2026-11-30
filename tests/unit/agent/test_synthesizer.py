@@ -1,6 +1,11 @@
+# pyright: reportPrivateUsage=false
 import pytest
 
 from agentic_rag_copilot.agent import AnswerSynthesizer
+from agentic_rag_copilot.agent._synthesizer import (
+    _chunk_excerpt,
+    _renumber_inline_citations,
+)
 from agentic_rag_copilot.domain.exceptions import LLMError
 from agentic_rag_copilot.domain.models import AgentState, Chunk, Citation, SynthesizedAnswer
 from tests.mocks.agent import MockLLM
@@ -235,3 +240,41 @@ async def test_synthesize_renumbers_inline_markers_to_match_citation_list_order(
     # Then
     assert result.answer == "Combines parametric [1] and non-parametric [2] memory."
     assert [c.chunk_id for c in result.citations] == ["c2", "c3"]
+
+
+async def test_synthesize_returns_uncited_answer_after_exhausting_attempts() -> None:
+    """Verify an answer with no groundable citations is returned unchanged after all retries."""
+    # Given
+    llm = MockLLM(structured_response=SynthesizedAnswer(answer="No markers here.", citations=[]))
+    state = _state([_make_chunk("c1", "DPR retriever.")])
+
+    # When
+    result = await AnswerSynthesizer(llm).synthesize(state)
+
+    # Then
+    assert result.answer == "No markers here."
+    assert result.citations == []
+
+
+def test_renumber_inline_citations_keeps_answer_when_no_citation_maps_to_a_prompt_chunk() -> None:
+    # Given
+    citations = [Citation(chunk_id="other", document_id="d", source_uri="p", quote="q")]
+
+    # When
+    result = _renumber_inline_citations("See [1].", [_make_chunk("c1", "text")], citations)
+
+    # Then
+    assert result == "See [1]."
+
+
+def test_chunk_excerpt_truncates_long_text_with_ellipsis() -> None:
+    # Given
+    text = "word " * 500
+
+    # When
+    excerpt = _chunk_excerpt(text)
+
+    # Then
+    assert excerpt.endswith("…")
+    assert len(excerpt) <= len(text)
+    assert "  " not in excerpt

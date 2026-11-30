@@ -130,6 +130,20 @@ just validate-agent --category multi_hop --reingest --output docs/validation/raw
 retrieve/grade passes). See [`docs/validation/milestone_4_agentic_loop.md`](docs/validation/milestone_4_agentic_loop.md)
 and [ADR-005](docs/adrs/ADR-005-agentic-loop.md).
 
+## Evaluating Answer Quality (Ragas)
+
+With Qdrant and Ollama running (`llama3.2` and the judge `qwen2.5:7b` pulled), score the whole pipeline on the 12 gold
+questions in [`eval/ragas_dataset.json`](eval/ragas_dataset.json):
+
+```bash
+ollama pull qwen2.5:7b
+just evaluate --output docs/validation/raw_ragas_results.md   # uses the optional `eval` extra
+```
+
+It reports deterministic **recall@k** (1/3/5/10), the agent loop's evidence recall, and Ragas **faithfulness** and
+**context recall**. See [`docs/validation/milestone_6_ragas_evaluation.md`](docs/validation/milestone_6_ragas_evaluation.md)
+and [ADR-007](docs/adrs/ADR-007-evaluation-with-ragas.md).
+
 ## API & UI
 
 Run Qdrant, the FastAPI backend, and the Streamlit UI together in one command (ensure Ollama is running with `nomic-embed-text` and `RAG_LLM_MODEL` pulled):
@@ -185,7 +199,7 @@ The repository enforces strict engineering standards in CI:
 
 * **Strict Typing:** Checked via `pyright` in strict mode.
 * **Linting & Formatting:** Managed via `ruff`.
-* **Testing & Coverage Gate:** `pytest` with mocked LLM/adapter unit tests and an **80%+ minimum test coverage gate**.
+* **Testing & Coverage Gate:** `pytest` with mocked LLM/adapter unit tests and an **80%+ minimum test coverage gate** (the suite currently sits at ~100%).
 
 ### Manual Commands
 
@@ -210,13 +224,29 @@ src/agentic_rag_copilot/
 ├── domain/          # Pure business models (Pydantic) & Protocol interfaces
 │   ├── models/      # Entities (Document, Chunk, Query, Citation), AgentState, API schemas
 │   └── protocols/   # Abstract contracts (LLM, VectorStore, Embedder, Reranker, Loaders)
-├── ingestion/       # PDF & HTML loaders and chunking pipelines
-├── retrieval/       # Hybrid search orchestration and cross-encoder reranking
+├── adapters/        # Concrete implementations (Qdrant, Ollama, FastEmbed, PyMuPDF, trafilatura)
+├── ingestion/       # Ingestion pipeline, settings and `rag-ingest` CLI
+├── services/        # RetrievalService: hybrid search + cross-encoder reranking
 ├── agent/           # Self-correcting loop (Rewrite -> Retrieve -> Grade -> Generate)
-├── adapters/        # Concrete implementations (Qdrant, Ollama/OpenAI, PyMuPDF)
-└── api/             # FastAPI async routes (/ingest, /ask)
-
+├── api/             # FastAPI app (/health, /ingest, /ask, /ask/stream)
+├── ui/              # Streamlit UI, HTTP-only via ApiClient
+└── evaluation/      # recall@k / evidence hit-rate helpers used by the Ragas harness
 ```
+
+### Architecture Decision Records
+
+| ADR | Topic |
+|---|---|
+| [ADR-001](docs/adrs/ADR-001-project-setup.md) | Project setup and tooling |
+| [ADR-002](docs/adrs/ADR-002-core-models-and-protocols.md) | Core models and protocols |
+| [ADR-003](docs/adrs/ADR-003-embeddings-and-ingestion-pipeline.md) | Embeddings and ingestion pipeline |
+| [ADR-004](docs/adrs/ADR-004-hybrid-search-and-reranking.md) | Hybrid search and reranking |
+| [ADR-005](docs/adrs/ADR-005-agentic-loop.md) | Agentic loop |
+| [ADR-006](docs/adrs/ADR-006-api-and-streaming.md) | HTTP API, SSE streaming, error contract |
+| [ADR-007](docs/adrs/ADR-007-evaluation-with-ragas.md) | Ragas evaluation and recall@k |
+
+Validation reports live in [`docs/validation/`](docs/validation/) (milestones 3-6); coding conventions in
+[`docs/quality-assurance.md`](docs/quality-assurance.md).
 
 ## Pre-Commit & PR Checklist
 
@@ -227,4 +257,4 @@ Before opening a Pull Request, ensure all items pass locally:
 * [ ] **Strict Types:** `uv run pyright` reports `0 errors, 0 warnings`.
 * [ ] **Unit Tests & Coverage:** `uv run pytest` passes and total coverage remains **≥ 80%**.
 * [ ] **Architecture Boundaries:** Domain modules (`src/agentic_rag_copilot/domain/`) do not import any third-party adapter SDKs.
-* [ ] **Documentation:** Any significant architectural trade-offs are documented under `docs/adr/`.
+* [ ] **Documentation:** Any significant architectural trade-offs are documented under `docs/adrs/`.

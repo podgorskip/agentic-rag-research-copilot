@@ -208,5 +208,5 @@ def main() -> None:
     _render_query_area(client)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover  # pragma: no cover
     main()

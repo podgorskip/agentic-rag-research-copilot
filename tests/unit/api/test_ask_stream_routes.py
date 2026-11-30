@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agentic_rag_copilot.api import APISettings, create_app
+from agentic_rag_copilot.api._ask_routes import _stream_sse_events  # pyright: ignore[reportPrivateUsage]
 from agentic_rag_copilot.api._dependencies import get_agentic_loop_service
 from agentic_rag_copilot.domain.models import AgentEvent, AskRequest, AskResponse, Citation
 from agentic_rag_copilot.ingestion import IngestionSettings
@@ -181,3 +182,27 @@ def test_ask_stream_openapi_schema_documents_event_stream() -> None:
     assert post_stream["summary"] == "Stream agentic RAG progress and answer over SSE"
     assert "text/event-stream" in post_stream["responses"]["200"]["content"]
     assert "422" in post_stream["responses"]
+
+
+async def test_stream_stops_without_events_once_client_disconnects() -> None:
+    """Verify the SSE generator exits and closes the loop stream when the client is gone."""
+    # Given
+    loop = _FakeStreamingLoop([AgentEvent(type="retrieve", iteration=1, payload={})])
+
+    class _DisconnectedRequest:
+        async def is_disconnected(self) -> bool:
+            return True
+
+    # When
+    frames = [
+        frame
+        async for frame in _stream_sse_events(
+            _DisconnectedRequest(),  # type: ignore[arg-type]
+            AskRequest(query="q"),
+            loop,  # type: ignore[arg-type]
+        )
+    ]
+
+    # Then
+    assert frames == []
+    assert loop.closed is True

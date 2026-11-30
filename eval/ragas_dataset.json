@@ -1,0 +1,109 @@
+[
+  {
+    "category": "exact_term",
+    "question": "How are RAG-Sequence and RAG-Token marginalized over the retrieved documents?",
+    "reference": "RAG-Sequence uses the same retrieved document to generate the complete sequence and marginalizes over the top-K documents per sequence, while RAG-Token can predict each target token from a different document and marginalizes per token.",
+    "evidence": [
+      ["same retrieved document to generate the complete sequence", "treats the retrieved document as a single latent variable"],
+      ["draw a different latent document for each target token", "marginalize accordingly"]
+    ]
+  },
+  {
+    "category": "exact_term",
+    "question": "Which retriever and which index does RAG use, and how large is the Wikipedia index?",
+    "reference": "RAG uses a DPR bi-encoder retriever with a BERT-base document encoder and a MIPS index built with FAISS over a December 2018 Wikipedia dump split into 100-word chunks, about 21M documents.",
+    "evidence": [
+      ["BERTBASE document encoder"],
+      ["total of 21M documents"]
+    ]
+  },
+  {
+    "category": "exact_term",
+    "question": "How does RAG search the document index at retrieval time?",
+    "reference": "It uses Maximum Inner Product Search, implemented with a FAISS index using a Hierarchical Navigable Small World approximation.",
+    "evidence": [
+      ["MIPS index using FAISS", "Maximum Inner Product Search"],
+      ["Hierarchical Navigable Small World"]
+    ]
+  },
+  {
+    "category": "exact_term",
+    "question": "Which generator model does RAG use and how large is it?",
+    "reference": "RAG uses BART-large, a pre-trained seq2seq transformer with 400M parameters; the input and retrieved content are concatenated.",
+    "evidence": [
+      ["BART-large", "400M parameters"]
+    ]
+  },
+  {
+    "category": "conceptual",
+    "question": "What is the difference between parametric memory and non-parametric memory in RAG?",
+    "reference": "The parametric memory is the pre-trained seq2seq generator (BART), while the non-parametric memory is a dense vector index of Wikipedia accessed with a pre-trained neural retriever.",
+    "evidence": [
+      ["parametric memory is a pre-trained seq2seq model and the non-parametric memory is a dense vector index of Wikipedia"],
+      ["We refer to the document index as the non-parametric memory"]
+    ]
+  },
+  {
+    "category": "conceptual",
+    "question": "How do RAG-Sequence and RAG-Token differ when generating a target sequence?",
+    "reference": "RAG-Sequence conditions the whole generated sequence on the same retrieved passage, whereas RAG-Token can use different passages for different tokens.",
+    "evidence": [
+      ["same retrieved passages across the whole generated sequence", "same retrieved document to generate the complete sequence"],
+      ["different passage per token", "different latent document for each target token"]
+    ]
+  },
+  {
+    "category": "conceptual",
+    "question": "What are Thorough Decoding and Fast Decoding for RAG-Sequence?",
+    "reference": "Thorough Decoding runs beam search per document and runs additional forward passes to score every hypothesis for each document; Fast Decoding approximates the likelihood as zero for hypotheses not generated in a document's beam, avoiding the extra passes.",
+    "evidence": [
+      ["Thorough Decoding"],
+      ["Fast Decoding"]
+    ]
+  },
+  {
+    "category": "conceptual",
+    "question": "How does RAG compare to BART in terms of hallucination and factuality?",
+    "reference": "RAG models hallucinate less and generate factually correct text more often than BART; human evaluators judged RAG more factual in most comparisons.",
+    "evidence": [
+      ["RAG models hallucinate less and generate factually correct text more often than BART"],
+      ["more factual than BART", "BART is more factual than RAG"]
+    ]
+  },
+  {
+    "category": "multi_hop",
+    "question": "Which retriever architecture and Wikipedia index size initialize RAG's non-parametric memory?",
+    "reference": "The DPR bi-encoder (BERT-base encoders) initializes the retriever and builds an index over about 21M Wikipedia passages of 100 words each.",
+    "evidence": [
+      ["retriever was trained to retrieve documents which contain answers", "initialize our retriever"],
+      ["total of 21M documents"]
+    ]
+  },
+  {
+    "category": "multi_hop",
+    "question": "How does RAG perform on FEVER fact verification without supervised retrieval?",
+    "reference": "RAG reaches results within 4.3% of state-of-the-art pipeline models that use strong retrieval supervision, without any supervision on retrieval; the top retrieved document is a gold article 71% of the time.",
+    "evidence": [
+      ["within 4.3% of state-of-the-art pipeline models"],
+      ["gold article in 71% of cases", "top retrieved document is from a gold article in 71%"]
+    ]
+  },
+  {
+    "category": "multi_hop",
+    "question": "What happens during RAG training when the document encoder is frozen versus fine-tuned?",
+    "reference": "RAG fine-tunes only the query encoder and the generator and keeps the document encoder and index fixed, because updating the document encoder requires periodically re-indexing; freezing the retriever (RAG-Sequence-Frozen) scores lower than learned retrieval.",
+    "evidence": [
+      ["updating the document encoder BERTd during training is costly", "keep the document encoder"],
+      ["Frozen"]
+    ]
+  },
+  {
+    "category": "multi_hop",
+    "question": "How does index hot-swapping update RAG's world knowledge without retraining the generator?",
+    "reference": "Because knowledge lives in a non-parametric index, replacing the index (e.g., a 2016 Wikipedia dump with a 2018 one) updates the model's knowledge at test time without retraining, unlike parametric-only models such as T5 or BART.",
+    "evidence": [
+      ["knowledge can be easily updated at test time"],
+      ["December 2016 and compare outputs", "hot-swapped to update the model without requiring any retraining"]
+    ]
+  }
+]

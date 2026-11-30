@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from typing import cast
 from unittest.mock import MagicMock, create_autospec
 
@@ -13,6 +14,7 @@ from agentic_rag_copilot.agent import (
 )
 from agentic_rag_copilot.domain.exceptions import LLMError
 from agentic_rag_copilot.domain.models import (
+    AgentEvent,
     AgentState,
     AskRequest,
     Chunk,
@@ -277,3 +279,25 @@ async def test_ask_flags_repeated_rewrite_on_rewrite_span() -> None:
     span = langfuse.start_as_current_span.return_value.__enter__.return_value
     rewrite_metadata = span.update.call_args_list[1].kwargs["metadata"]
     assert rewrite_metadata["is_repeat"] is True
+
+
+async def test_ask_raises_when_stream_ends_without_answer_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given
+    service, _ = _build(
+        ScriptedRetrievalService([]),
+        ScriptedGrader([]),
+        ScriptedRewriter([]),
+        RecordingSynthesizer(),
+    )
+
+    async def empty_stream(*_args: object, **_kwargs: object) -> AsyncIterator[AgentEvent]:
+        for event in cast("list[AgentEvent]", []):
+            yield event
+
+    monkeypatch.setattr(service, "_stream_events", empty_stream)
+
+    # When / Then
+    with pytest.raises(RuntimeError, match="without producing an answer"):
+        await service.ask(AskRequest(query="q"))

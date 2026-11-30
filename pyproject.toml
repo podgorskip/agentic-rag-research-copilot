@@ -33,6 +33,10 @@ dev = [
 ui = [
     "streamlit>=1.67.0",
 ]
+eval = [
+    "langchain-ollama>=1.2.0",
+    "ragas>=0.3",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -1,0 +1,18 @@
+"""Unit tests for FastAPI dependency accessors."""
+
+from types import SimpleNamespace
+from typing import Any
+
+from agentic_rag_copilot.api._dependencies import get_probe_client
+
+
+def test_get_probe_client_returns_client_stored_on_app_state() -> None:
+    # Given
+    probe = object()
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(probe_client=probe)))
+
+    # When
+    result = get_probe_client(request)
+
+    # Then
+    assert result is probe

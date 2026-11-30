@@ -396,3 +396,36 @@ def test_main_configures_page_and_renders_interface(monkeypatch: pytest.MonkeyPa
     # Then
     assert fake_st.page_config["page_title"] == "Agentic RAG Research Copilot"
     assert fake_st.titles == ["Agentic RAG Research Copilot"]
+
+
+def test_render_previous_answer_redisplays_stored_answer_and_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given
+    fake_st = _FakeStreamlit()
+    fake_st.session_state["last_answer"] = {
+        "answer": "RAG uses DPR.",
+        "citations": [{"source_uri": "paper.pdf", "quote": "DPR bi-encoder"}],
+    }
+    monkeypatch.setattr(app, "st", fake_st)
+
+    # When
+    app._render_previous_answer()  # pyright: ignore[reportPrivateUsage]
+
+    # Then
+    assert fake_st.markdowns[0] == "RAG uses DPR."
+    assert any("DPR bi-encoder" in markdown for markdown in fake_st.markdowns)
+
+
+def test_render_previous_answer_is_silent_without_stored_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given
+    fake_st = _FakeStreamlit()
+    monkeypatch.setattr(app, "st", fake_st)
+
+    # When
+    app._render_previous_answer()  # pyright: ignore[reportPrivateUsage]
+
+    # Then
+    assert fake_st.markdowns == []

@@ -74,3 +74,31 @@ async def test_load_raises_value_error_on_library_exception(
     # When / Then
     with pytest.raises(ValueError, match=r"Failed to parse PDF dummy\.pdf: Internal PyMuPDF Error"):
         await loader.load("dummy.pdf")
+
+
+@patch("agentic_rag_copilot.adapters.ingestion._pdf_loader.pymupdf.open")
+@patch("agentic_rag_copilot.adapters.ingestion._pdf_loader.urllib.request.urlopen")
+async def test_load_remote_pdf_downloads_bytes_and_parses_them(
+    mock_urlopen: MagicMock, mock_pymupdf_open: MagicMock
+) -> None:
+    """Test that an HTTP(S) source is fetched with a browser User-Agent and parsed from memory."""
+    # Given
+    mock_urlopen.return_value.__enter__.return_value.read.return_value = b"%PDF-bytes"
+    mock_page = MagicMock()
+    mock_page.get_text.return_value = "Remote PDF text."
+    mock_doc = MagicMock()
+    mock_doc.__iter__.return_value = [mock_page]
+    mock_doc.page_count = 1
+    mock_doc.metadata = None
+    mock_pymupdf_open.return_value.__enter__.return_value = mock_doc
+
+    # When
+    document = await PyMuPDFLoader().load("https://example.org/paper.pdf")
+
+    # Then
+    request = mock_urlopen.call_args.args[0]
+    assert request.full_url == "https://example.org/paper.pdf"
+    assert request.get_header("User-agent") == "Mozilla/5.0"
+    mock_pymupdf_open.assert_called_once_with(stream=b"%PDF-bytes", filetype="pdf")
+    assert document.raw_content == "Remote PDF text."
+    assert document.metadata["author"] == ""
