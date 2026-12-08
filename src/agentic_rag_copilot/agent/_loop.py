@@ -25,6 +25,10 @@ from ._synthesizer import AnswerSynthesizer
 _logger = get_logger(__name__)
 
 _STREAM_ERROR_DETAIL: Final[str] = "An error occurred while processing the request"
+_UNANSWERABLE_ANSWER: Final[str] = (
+    "I can't answer this from the ingested documents. They don't contain enough relevant "
+    "information, so I won't guess."
+)
 
 
 class AgenticLoopService:
@@ -33,7 +37,8 @@ class AgenticLoopService:
     Each pass retrieves chunks for ``state.current_query`` and merges them into
     ``state.retrieved_chunks`` (de-duplicated by ``Chunk.id``), so later hops add to earlier
     context. The loop stops when the grader reports sufficient context or after
-    ``settings.max_loop_count`` rewrites, then always synthesizes a best-effort answer.
+    ``settings.max_loop_count`` rewrites. If the context never became sufficient, the answer is a
+    fixed refusal rather than a guess from unrelated chunks.
     """
 
     def __init__(
@@ -75,7 +80,7 @@ class AgenticLoopService:
         Returns:
             Answer with grounded citations and the number of retrieve/grade passes performed.
             When ``max_loop_count`` is exhausted without sufficient context, the answer is a
-            best-effort synthesis over everything retrieved so far.
+            citation-free statement that the documents cannot answer the question.
 
         Raises:
             LLMError: Propagated if an LLM call fails.
@@ -184,21 +189,24 @@ class AgenticLoopService:
                         payload={"query": state.current_query},
                     )
 
-                if not state.is_context_sufficient:
+                if state.is_context_sufficient:
+                    yield AgentEvent(
+                        type="generate",
+                        iteration=iterations,
+                        payload={
+                            "query": state.original_query,
+                            "chunk_count": len(state.retrieved_chunks),
+                        },
+                    )
+                    state.final_answer = await self._traced_generate(state)
+                else:
                     _logger.warning(
                         f"max_loop_count={self._max_loop_count} reached without sufficient "
-                        "context; synthesizing best-effort answer."
+                        "context; declining to answer."
                     )
-
-                yield AgentEvent(
-                    type="generate",
-                    iteration=iterations,
-                    payload={
-                        "query": state.original_query,
-                        "chunk_count": len(state.retrieved_chunks),
-                    },
-                )
-                state.final_answer = await self._traced_generate(state)
+                    state.final_answer = SynthesizedAnswer(
+                        answer=_UNANSWERABLE_ANSWER, citations=[]
+                    )
                 span.update(
                     output={"iterations_taken": iterations, "answer": state.final_answer.answer},
                     metadata={

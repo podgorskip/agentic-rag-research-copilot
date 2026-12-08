@@ -33,6 +33,7 @@ from agentic_rag_copilot.agent import (
 from agentic_rag_copilot.domain.exceptions import EmbeddingError, LLMError
 from agentic_rag_copilot.domain.models import SourceType
 from agentic_rag_copilot.domain.protocols import (
+    DocumentCatalogProtocol,
     EmbedderProtocol,
     LLMProtocol,
     RerankerProtocol,
@@ -43,6 +44,7 @@ from agentic_rag_copilot.services import RetrievalService
 
 from ._ask_routes import router as ask_router
 from ._dependencies import IngestionSettingsDep, ProbeClientDep
+from ._document_routes import router as document_router
 from ._ingest_routes import router as ingest_router
 from ._settings import APISettings
 
@@ -102,13 +104,14 @@ def create_app(
                 embedder=embedder,
                 llm=llm,
                 reranker=reranker,
-            ) as (pipeline, loop_service),
+            ) as (pipeline, loop_service, catalog),
         ):
             app.state.api_settings = api_settings
             app.state.ingestion_settings = ingest_settings
             app.state.probe_client = probe_client
             app.state.ingestion_pipeline = pipeline
             app.state.agentic_loop_service = loop_service
+            app.state.document_catalog = catalog
             yield
 
     app = FastAPI(title="Agentic RAG Copilot", lifespan=lifespan)
@@ -131,6 +134,7 @@ def create_app(
         tags=["Health"],
     )
     app.include_router(ingest_router)
+    app.include_router(document_router)
     app.include_router(ask_router)
     return app
 
@@ -227,7 +231,7 @@ async def _build_services(
     embedder: EmbedderProtocol | None = None,
     llm: LLMProtocol | None = None,
     reranker: RerankerProtocol | None = None,
-) -> AsyncGenerator[tuple[IngestionPipeline, AgenticLoopService]]:
+) -> AsyncGenerator[tuple[IngestionPipeline, AgenticLoopService, DocumentCatalogProtocol]]:
     """Wire shared Qdrant/Ollama clients into ``IngestionPipeline`` and ``AgenticLoopService``.
 
     Args:
@@ -239,8 +243,8 @@ async def _build_services(
         reranker: Optional reranker override.
 
     Yields:
-        Tuple of ``(IngestionPipeline, AgenticLoopService)`` sharing a single Qdrant client
-        and embedder, closed cleanly on shutdown.
+        Tuple of ``(IngestionPipeline, AgenticLoopService, DocumentCatalogProtocol)`` sharing a
+        single Qdrant client and embedder, closed cleanly on shutdown.
     """
     langfuse = _create_langfuse_client()
     chunker = LangchainTextChunker(ingest_settings.chunk_size, ingest_settings.chunk_overlap)
@@ -310,7 +314,7 @@ async def _build_services(
                 settings=agent_settings,
                 langfuse_client=langfuse,
             )
-            yield pipeline, loop_service
+            yield pipeline, loop_service, vector_store
     finally:
         if owns_qdrant:
             await qdrant.close()

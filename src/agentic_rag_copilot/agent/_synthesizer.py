@@ -10,6 +10,11 @@ _logger = get_logger(__name__)
 _INLINE_CITATION_RE: Final[re.Pattern[str]] = re.compile(r"\[(\d+)\]")
 _FALLBACK_QUOTE_MAX_CHARS: Final[int] = 240
 _MAX_SYNTHESIS_ATTEMPTS: Final[int] = 2
+_WORD_RE: Final[re.Pattern[str]] = re.compile(r"[a-z0-9]{3,}")
+_SENTENCE_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"(?<=[.!?])\s+|\n+")
+_OVERLAP_MIN_SHARED_WORDS: Final[int] = 3
+_OVERLAP_MIN_ANSWER_COVERAGE: Final[float] = 0.3
+_OVERLAP_MAX_CITATIONS: Final[int] = 2
 
 _NO_CONTEXT_ANSWER: Final[str] = (
     "I could not find any information in the ingested sources to answer this question."
@@ -97,6 +102,12 @@ class AnswerSynthesizer:
             _logger.warning(
                 f"Synthesis attempt {attempt}/{_MAX_SYNTHESIS_ATTEMPTS} produced no citations."
             )
+        if not citations and raw.answer != _NO_CONTEXT_ANSWER:
+            citations = _match_citations_by_overlap(raw.answer, state.retrieved_chunks)
+            if citations:
+                _logger.info(
+                    f"Matched {len(citations)} grounded citation(s) by answer/chunk word overlap."
+                )
         answer = _renumber_inline_citations(raw.answer, state.retrieved_chunks, citations)
         return SynthesizedAnswer(answer=answer, citations=citations)
 
@@ -162,6 +173,52 @@ def _recover_inline_citations(answer: str, ordered_chunks: list[Chunk]) -> list[
             )
         )
     return recovered
+
+
+def _content_words(text: str) -> set[str]:
+    """Return the lowercase alphanumeric words of ``text`` that are at least 3 characters long."""
+    return set(_WORD_RE.findall(text.lower()))
+
+
+def _match_citations_by_overlap(answer: str, ordered_chunks: list[Chunk]) -> list[Citation]:
+    """Ground an uncited answer by matching it to the chunk sentences it most resembles.
+
+    Last-resort fallback for when the LLM returns neither structured citations nor inline
+    ``[n]`` markers. Each chunk is scored by its best sentence: the share of the answer's
+    words that sentence contains. Quotes are verbatim chunk sentences, so every citation
+    stays grounded in retrieved text.
+
+    Args:
+        answer: Generated answer text without usable citation markers.
+        ordered_chunks: Retrieved chunks in the 1-based order presented in the prompt.
+
+    Returns:
+        Up to ``_OVERLAP_MAX_CITATIONS`` citations, best match first; empty when no chunk
+        shares enough words with the answer.
+    """
+    answer_words = _content_words(answer)
+    if not answer_words:
+        return []
+    scored: list[tuple[float, Chunk, str]] = []
+    for chunk in ordered_chunks:
+        best_shared, best_sentence = 0, ""
+        for sentence in _SENTENCE_SPLIT_RE.split(chunk.text):
+            shared = len(answer_words & _content_words(sentence))
+            if shared > best_shared:
+                best_shared, best_sentence = shared, sentence
+        coverage = best_shared / len(answer_words)
+        if best_shared >= _OVERLAP_MIN_SHARED_WORDS and coverage >= _OVERLAP_MIN_ANSWER_COVERAGE:
+            scored.append((coverage, chunk, best_sentence))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [
+        Citation(
+            chunk_id=chunk.id,
+            document_id=chunk.document_id,
+            source_uri=_source_uri(chunk),
+            quote=_chunk_excerpt(sentence),
+        )
+        for _, chunk, sentence in scored[:_OVERLAP_MAX_CITATIONS]
+    ]
 
 
 def _chunk_excerpt(text: str) -> str:

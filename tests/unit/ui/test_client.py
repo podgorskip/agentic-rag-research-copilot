@@ -10,6 +10,7 @@ import pytest
 from agentic_rag_copilot.ui import (
     ApiClient,
     ApiClientError,
+    DocumentSummary,
     IngestResult,
     StreamEvent,
     parse_sse_lines,
@@ -197,3 +198,72 @@ def test_ui_package_does_not_import_domain_or_agent() -> None:
         if any(mod == prefix or mod.startswith(f"{prefix}.") for prefix in forbidden_prefixes)
     ]
     assert violations == []
+
+
+def test_api_client_lists_and_toggles_documents() -> None:
+    """Verify ``list_documents`` parses rows and ``set_document_enabled`` PATCHes the toggle."""
+    # Given
+    seen: list[tuple[str, str, bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.content))
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "document_id": "d1",
+                        "source_uri": "paper.pdf",
+                        "chunk_count": 3,
+                        "enabled": False,
+                    }
+                ],
+            )
+        return httpx.Response(204)
+
+    client = ApiClient("http://api.test", transport=httpx.MockTransport(handler))
+
+    # When
+    documents = client.list_documents()
+    client.set_document_enabled("d1", True)
+
+    # Then
+    assert documents == [DocumentSummary("d1", "paper.pdf", 3, False)]
+    assert seen[1][:2] == ("PATCH", "/documents/d1")
+    assert json.loads(seen[1][2]) == {"enabled": True}
+
+
+def test_api_client_document_calls_raise_on_http_and_network_errors() -> None:
+    """Verify document calls surface API details and connection failures as ``ApiClientError``."""
+
+    # Given
+    def failing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "Document not found"})
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    # When / Then
+    with pytest.raises(ApiClientError, match="Document not found") as http_error:
+        ApiClient("http://api.test", transport=httpx.MockTransport(failing)).set_document_enabled(
+            "x", False
+        )
+    assert http_error.value.status_code == 404
+    with pytest.raises(ApiClientError, match="Could not reach"):
+        ApiClient("http://api.test", transport=httpx.MockTransport(unreachable)).list_documents()
+
+
+def test_api_client_delete_document_sends_delete_request() -> None:
+    """Verify ``delete_document`` issues ``DELETE /documents/{id}``."""
+    # Given
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        return httpx.Response(204)
+
+    # When
+    ApiClient("http://api.test", transport=httpx.MockTransport(handler)).delete_document("d1")
+
+    # Then
+    assert seen == [("DELETE", "/documents/d1")]

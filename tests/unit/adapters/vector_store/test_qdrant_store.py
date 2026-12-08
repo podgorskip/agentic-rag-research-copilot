@@ -17,6 +17,9 @@ DENSE_VECTOR_NAME = "dense"
 SPARSE_VECTOR_NAME = "bm25"
 BM25_MODEL = "Qdrant/bm25"
 POINT_ID_NAMESPACE = uuid.UUID("6f1c2a8e-3b4d-4e5f-9a7b-1c2d3e4f5a6b")
+NOT_DISABLED = models.Filter(
+    must_not=[models.FieldCondition(key="enabled", match=models.MatchValue(value=False))]
+)
 
 
 @pytest.fixture
@@ -138,7 +141,9 @@ async def test_upsert_writes_points_with_dense_and_bm25_vectors_and_payload(
     assert len(points) == 1
     point = points[0]
     assert point.id == str(uuid.uuid5(POINT_ID_NAMESPACE, chunk.id))
-    assert point.payload == {
+    payload = dict(point.payload or {})
+    assert isinstance(payload.pop("ingested_at"), float)
+    assert payload == {
         "chunk_id": chunk.id,
         "document_id": "doc_1",
         "text": chunk.text,
@@ -279,13 +284,13 @@ async def test_hybrid_search_reuses_query_embedding_and_builds_rrf_prefetch() ->
     assert prefetch[0] == models.Prefetch(
         query=[0.9, 0.1, 0.0],
         using=DENSE_VECTOR_NAME,
-        filter=None,
+        filter=NOT_DISABLED,
         limit=7,
     )
     assert prefetch[1] == models.Prefetch(
         query=bm25_vec,
         using=SPARSE_VECTOR_NAME,
-        filter=None,
+        filter=NOT_DISABLED,
         limit=7,
     )
 
@@ -341,7 +346,8 @@ async def test_hybrid_search_forwards_filters_and_maps_scored_points() -> None:
             models.FieldCondition(key="document_id", match=models.MatchValue(value="doc-42")),
             models.FieldCondition(key="metadata.page", match=models.MatchAny(any=[1, 2])),
             models.FieldCondition(key="metadata.author", match=models.MatchValue(value="Ada")),
-        ]
+        ],
+        must_not=NOT_DISABLED.must_not,
     )
     prefetch = mock_client.query_points.call_args.kwargs["prefetch"]
     assert prefetch[0].filter == expected_filter
@@ -412,3 +418,127 @@ async def test_hybrid_search_wraps_errors_and_invalid_payloads() -> None:
     # When / Then: the BM25 failure is wrapped
     with pytest.raises(ValueError, match="Failed to compute BM25 query vector"):
         await ok_store.hybrid_search(Query(text="bm25 error", embedding=[0.1, 0.2, 0.3]))
+
+
+async def test_set_document_enabled_hides_document_from_search_and_catalog(
+    store: QdrantVectorStore,
+) -> None:
+    # Given
+    on = Chunk(
+        id="a",
+        document_id="doc_a",
+        text="alpha",
+        embedding=[0.6, 0.0, 0.8],
+        metadata={"source_uri": "a.pdf"},
+    )
+    off = Chunk(
+        id="b",
+        document_id="doc_b",
+        text="beta",
+        embedding=[0.6, 0.0, 0.8],
+        metadata={"source_uri": "b.pdf"},
+    )
+    await store.upsert([on])
+    await store.upsert([off])
+
+    # When
+    updated = await store.set_document_enabled("doc_b", False)
+    hits = await store.hybrid_search(Query(text="alpha", embedding=[0.6, 0.0, 0.8]), top_k=5)
+    documents = await store.list_documents()
+
+    # Then
+    assert updated == 1
+    assert [chunk.document_id for chunk in hits] == ["doc_a"]
+    assert [(d.source_uri, d.chunk_count, d.enabled) for d in documents] == [
+        ("b.pdf", 1, False),
+        ("a.pdf", 1, True),
+    ]
+
+    # When
+    await store.set_document_enabled("doc_b", True)
+
+    # Then
+    assert all(document.enabled for document in await store.list_documents())
+
+
+async def test_set_document_enabled_returns_zero_for_unknown_or_missing_collection(
+    store: QdrantVectorStore,
+) -> None:
+    # When / Then: no collection yet
+    assert await store.set_document_enabled("ghost", False) == 0
+    assert await store.list_documents() == []
+
+    # Given
+    await store.upsert([make_chunk("a")])
+
+    # When / Then: collection exists but the document does not
+    assert await store.set_document_enabled("ghost", False) == 0
+
+
+async def test_list_documents_falls_back_to_document_id_and_paginates(
+    store: QdrantVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given
+    monkeypatch.setattr(
+        "agentic_rag_copilot.adapters.vector_store._qdrant_store._SCROLL_PAGE_SIZE", 2
+    )
+    await store.upsert([make_chunk(f"c{i}") for i in range(5)])
+
+    # When
+    (document,) = await store.list_documents()
+
+    # Then
+    assert (document.document_id, document.source_uri, document.chunk_count) == (
+        "doc_1",
+        "doc_1",
+        5,
+    )
+
+
+async def test_catalog_wraps_qdrant_errors_in_value_error() -> None:
+    # Given
+    mock_client = _mock_qdrant_client()
+    mock_client.collection_exists = AsyncMock(side_effect=RuntimeError("down"))
+    store = QdrantVectorStore(mock_client, embedder=_mock_embedder(), collection_name=COLLECTION)
+
+    # When / Then
+    with pytest.raises(ValueError, match="Failed to list documents"):
+        await store.list_documents()
+    with pytest.raises(ValueError, match="Failed to update document"):
+        await store.set_document_enabled("doc", False)
+
+
+async def test_delete_document_removes_only_that_documents_chunks(
+    store: QdrantVectorStore,
+) -> None:
+    # Given
+    keep = Chunk(id="a", document_id="doc_a", text="alpha", embedding=[0.6, 0.0, 0.8])
+    drop = [
+        Chunk(id=f"b{i}", document_id="doc_b", text="beta", embedding=[0.6, 0.0, 0.8])
+        for i in range(2)
+    ]
+    await store.upsert([keep, *drop])
+
+    # When
+    deleted = await store.delete_document("doc_b")
+
+    # Then
+    assert deleted == 2
+    assert [d.document_id for d in await store.list_documents()] == ["doc_a"]
+    assert await store.delete_document("doc_b") == 0
+
+
+async def test_delete_document_handles_missing_collection_and_wraps_errors(
+    store: QdrantVectorStore,
+) -> None:
+    # When / Then
+    assert await store.delete_document("ghost") == 0
+
+    # Given
+    mock_client = _mock_qdrant_client()
+    mock_client.collection_exists = AsyncMock(side_effect=RuntimeError("down"))
+    failing = QdrantVectorStore(mock_client, embedder=_mock_embedder(), collection_name=COLLECTION)
+
+    # When / Then
+    with pytest.raises(ValueError, match="Failed to delete document"):
+        await failing.delete_document("doc")

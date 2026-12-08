@@ -1,6 +1,6 @@
 from typing import Protocol, runtime_checkable
 
-from ..models import Chunk, Query
+from ..models import Chunk, DocumentInfo, Query
 
 
 @runtime_checkable
@@ -54,6 +54,42 @@ class VectorStoreProtocol(Protocol):
 
         Returns:
             Top-k retrieved chunks matching the query.
+        """
+        ...
+
+
+@runtime_checkable
+class DocumentCatalogProtocol(Protocol):
+    """Contract for listing ingested documents and toggling their participation in retrieval."""
+
+    async def list_documents(self) -> list[DocumentInfo]:
+        """List every ingested document with its chunk count and enabled state.
+
+        Returns:
+            One entry per document, most recently ingested first.
+        """
+        ...
+
+    async def set_document_enabled(self, document_id: str, enabled: bool) -> int:
+        """Include or exclude a document from retrieval without deleting it.
+
+        Args:
+            document_id: Identifier of the document to update.
+            enabled: ``True`` to include the document in retrieval, ``False`` to exclude it.
+
+        Returns:
+            Number of chunks updated; ``0`` when the document is unknown.
+        """
+        ...
+
+    async def delete_document(self, document_id: str) -> int:
+        """Permanently remove a document and all of its chunks.
+
+        Args:
+            document_id: Identifier of the document to delete.
+
+        Returns:
+            Number of chunks deleted; ``0`` when the document is unknown.
         """
         ...
 

@@ -10,6 +10,9 @@ T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_LLM_MODEL = "llama3.2"
 
+# Greedy, seeded decoding keeps grading and citation output reproducible run to run.
+_SAMPLING_OPTIONS: dict[str, object] = {"temperature": 0, "seed": 0}
+
 
 class _GenerateResponse(BaseModel):
     response: str
@@ -88,6 +91,7 @@ class OllamaLLM(LLMProtocol):
         format_schema: dict[str, object] | None,
     ) -> str:
         payload: dict[str, object] = {"model": self._model, "prompt": prompt, "stream": False}
+        payload["options"] = _SAMPLING_OPTIONS
         if self._think is not None:
             payload["think"] = self._think
         if system_prompt is not None:

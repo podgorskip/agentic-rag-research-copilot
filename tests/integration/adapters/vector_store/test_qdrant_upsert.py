@@ -113,7 +113,9 @@ async def test_upsert_stores_text_and_metadata_in_payload(
     point = (
         await client.retrieve(store.collection_name, ids=[point_id_for(chunk)], with_payload=True)
     )[0]
-    assert point.payload == {
+    payload = dict(point.payload or {})
+    assert isinstance(payload.pop("ingested_at"), float)
+    assert payload == {
         "chunk_id": chunk.id,
         "document_id": chunk.document_id,
         "text": chunk.text,

@@ -38,6 +38,16 @@ class IngestResult:
     chunks_created: int
 
 
+@dataclass(frozen=True)
+class DocumentSummary:
+    """One ingested document returned by ``GET /documents``."""
+
+    document_id: str
+    source_uri: str
+    chunk_count: int
+    enabled: bool
+
+
 class ApiClientError(RuntimeError):
     """User-facing error raised when an API request or stream fails."""
 
@@ -217,6 +227,50 @@ class ApiClient:
         """
         return self._post_ingest(files={"file": (filename, content, content_type)})
 
+    def list_documents(self) -> list[DocumentSummary]:
+        """Fetch the ingested documents from ``GET /documents``.
+
+        Returns:
+            One ``DocumentSummary`` per ingested document.
+
+        Raises:
+            ApiClientError: On HTTP error status or connection failure.
+        """
+        response = self._request("GET", "/documents")
+        rows: list[dict[str, Any]] = response.json()
+        return [
+            DocumentSummary(
+                document_id=str(row["document_id"]),
+                source_uri=str(row["source_uri"]),
+                chunk_count=int(row["chunk_count"]),
+                enabled=bool(row["enabled"]),
+            )
+            for row in rows
+        ]
+
+    def set_document_enabled(self, document_id: str, enabled: bool) -> None:
+        """Include or exclude a document from retrieval via ``PATCH /documents/{id}``.
+
+        Args:
+            document_id: Identifier of the document to update.
+            enabled: ``True`` to include the document in retrieval, ``False`` to exclude it.
+
+        Raises:
+            ApiClientError: On HTTP error status or connection failure.
+        """
+        self._request("PATCH", f"/documents/{document_id}", json={"enabled": enabled})
+
+    def delete_document(self, document_id: str) -> None:
+        """Permanently delete a document via ``DELETE /documents/{id}``.
+
+        Args:
+            document_id: Identifier of the document to delete.
+
+        Raises:
+            ApiClientError: On HTTP error status or connection failure.
+        """
+        self._request("DELETE", f"/documents/{document_id}")
+
     def ask_stream(self, query: str, top_k: int = 5) -> Iterator[StreamEvent]:
         """Stream progress and answer events from ``POST /ask/stream``.
 
@@ -245,6 +299,33 @@ class ApiClient:
         except httpx.HTTPError as exc:
             _logger.warning(f"POST /ask/stream failed: {exc}")
             raise ApiClientError("Could not reach the API server during streaming.") from exc
+
+    def _request(
+        self, method: str, path: str, *, json: dict[str, Any] | None = None
+    ) -> httpx.Response:
+        """Send a request and raise ``ApiClientError`` on network or HTTP failure.
+
+        Args:
+            method: HTTP method.
+            path: Path relative to the API root.
+            json: Optional JSON body.
+
+        Returns:
+            The successful response.
+
+        Raises:
+            ApiClientError: On network errors or non-2xx HTTP status codes.
+        """
+        try:
+            with self._build_client() as client:
+                response = client.request(method, path, json=json)
+        except httpx.HTTPError as exc:
+            _logger.warning(f"{method} {path} failed: {exc}")
+            raise ApiClientError("Could not reach the API server.") from exc
+
+        if not response.is_success:
+            raise ApiClientError(_extract_error_detail(response), status_code=response.status_code)
+        return response
 
     def _post_ingest(
         self,

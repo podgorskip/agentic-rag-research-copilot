@@ -1,6 +1,7 @@
 from ._client import (
     ApiClient,
     ApiClientError,
+    DocumentSummary,
     IngestResult,
     StreamEvent,
     parse_sse_lines,
@@ -9,6 +10,7 @@ from ._client import (
 __all__ = [
     "ApiClient",
     "ApiClientError",
+    "DocumentSummary",
     "IngestResult",
     "StreamEvent",
     "parse_sse_lines",

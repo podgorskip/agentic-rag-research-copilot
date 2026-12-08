@@ -54,14 +54,14 @@ run-api:
 
 # Run the Streamlit UI (uses the optional 'ui' dependency group)
 ui:
-    uv run --extra ui streamlit run src/agentic_rag_copilot/ui/app.py
+    cd src/agentic_rag_copilot/ui && uv run --extra ui streamlit run app.py
 
 # Start Qdrant, FastAPI backend, and Streamlit UI together locally
 [windows]
 dev: qdrant-up
     $api = Start-Process -FilePath uv -ArgumentList 'run','uvicorn','agentic_rag_copilot.api:create_app','--factory','--reload' -NoNewWindow -PassThru; \
-    try { uv run --extra ui streamlit run src/agentic_rag_copilot/ui/app.py } \
-    finally { if ($api -and -not $api.HasExited) { taskkill /T /F /PID $api.Id 2>$null | Out-Null } }
+    try { Push-Location src/agentic_rag_copilot/ui; uv run --extra ui streamlit run app.py } \
+    finally { Pop-Location; if ($api -and -not $api.HasExited) { taskkill /T /F /PID $api.Id 2>$null | Out-Null } }
 
 # Start Qdrant, FastAPI backend, and Streamlit UI together locally
 [unix]
@@ -71,7 +71,8 @@ dev: qdrant-up
     uv run uvicorn agentic_rag_copilot.api:create_app --factory --reload &
     api_pid=$!
     trap 'kill "$api_pid" 2>/dev/null || true' EXIT INT TERM
-    uv run --extra ui streamlit run src/agentic_rag_copilot/ui/app.py
+    cd src/agentic_rag_copilot/ui
+    uv run --extra ui streamlit run app.py
 
 # Ingest sources using rag-ingest
 ingest +sources:

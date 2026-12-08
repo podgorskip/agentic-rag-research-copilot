@@ -1,12 +1,17 @@
 import asyncio
+import time
 import uuid
 from typing import Any, Final, cast
 
 from fastembed import SparseTextEmbedding
 from qdrant_client import AsyncQdrantClient, models
 
-from agentic_rag_copilot.domain.models import Chunk, Query
-from agentic_rag_copilot.domain.protocols import EmbedderProtocol, VectorStoreProtocol
+from agentic_rag_copilot.domain.models import Chunk, DocumentInfo, Query
+from agentic_rag_copilot.domain.protocols import (
+    DocumentCatalogProtocol,
+    EmbedderProtocol,
+    VectorStoreProtocol,
+)
 from agentic_rag_copilot.logging import get_logger
 
 _logger = get_logger(__name__)
@@ -16,10 +21,21 @@ _SPARSE_VECTOR_NAME: Final[str] = "bm25"
 _BM25_MODEL: Final[str] = "Qdrant/bm25"
 _POINT_ID_NAMESPACE: Final[uuid.UUID] = uuid.UUID("6f1c2a8e-3b4d-4e5f-9a7b-1c2d3e4f5a6b")
 _TOP_LEVEL_PAYLOAD_KEYS: Final[frozenset[str]] = frozenset({"chunk_id", "document_id", "text"})
+_ENABLED_KEY: Final[str] = "enabled"
+_INGESTED_AT_KEY: Final[str] = "ingested_at"
+_SCROLL_PAGE_SIZE: Final[int] = 256
+# Points ingested before documents could be disabled carry no flag, so only an explicit False hides.
+_DISABLED_CONDITION: Final[models.FieldCondition] = models.FieldCondition(
+    key=_ENABLED_KEY, match=models.MatchValue(value=False)
+)
 
 
-class QdrantVectorStore(VectorStoreProtocol):
-    """Qdrant-backed store holding dense and sparse (BM25) vectors per chunk."""
+class QdrantVectorStore(VectorStoreProtocol, DocumentCatalogProtocol):
+    """Qdrant-backed store holding dense and sparse (BM25) vectors per chunk.
+
+    Also serves as the document catalog: a document is disabled by flagging its chunks, which
+    ``hybrid_search`` then skips.
+    """
 
     def __init__(
         self,
@@ -91,6 +107,7 @@ class QdrantVectorStore(VectorStoreProtocol):
         embeddings = await self._resolve_chunk_embeddings(chunks)
         await self.ensure_collection(vector_size=len(embeddings[0]))
 
+        ingested_at = time.time()
         points = [
             models.PointStruct(
                 id=str(uuid.uuid5(_POINT_ID_NAMESPACE, chunk.id)),
@@ -98,7 +115,7 @@ class QdrantVectorStore(VectorStoreProtocol):
                     _DENSE_VECTOR_NAME: embedding,
                     _SPARSE_VECTOR_NAME: models.Document(text=chunk.text, model=_BM25_MODEL),
                 },
-                payload=self._to_payload(chunk),
+                payload=self._to_payload(chunk, ingested_at),
             )
             for chunk, embedding in zip(chunks, embeddings, strict=True)
         ]
@@ -158,6 +175,137 @@ class QdrantVectorStore(VectorStoreProtocol):
             raise ValueError(f"Qdrant hybrid search failed: {exc}") from exc
 
         return [self._to_chunk(point) for point in response.points]
+
+    async def list_documents(self) -> list[DocumentInfo]:
+        """List the ingested documents by aggregating chunk payloads.
+
+        Returns:
+            One ``DocumentInfo`` per document, most recently ingested first.
+
+        Raises:
+            ValueError: If Qdrant cannot be scrolled.
+        """
+        try:
+            if not await self.client.collection_exists(self.collection_name):
+                return []
+
+            sources: dict[str, str] = {}
+            counts: dict[str, int] = {}
+            enabled: dict[str, bool] = {}
+            ingested: dict[str, float] = {}
+            offset: Any = None
+            while True:
+                points, offset = await self.client.scroll(
+                    collection_name=self.collection_name,
+                    limit=_SCROLL_PAGE_SIZE,
+                    offset=offset,
+                    with_payload=[
+                        "document_id",
+                        _ENABLED_KEY,
+                        _INGESTED_AT_KEY,
+                        "metadata.source_uri",
+                    ],
+                    with_vectors=False,
+                )
+                for point in points:
+                    payload = point.payload or {}
+                    document_id = str(payload.get("document_id", ""))
+                    metadata = cast("dict[str, Any]", payload.get("metadata") or {})
+                    source_uri = metadata.get("source_uri")
+                    sources.setdefault(document_id, str(source_uri or document_id))
+                    counts[document_id] = counts.get(document_id, 0) + 1
+                    ingested[document_id] = max(
+                        ingested.get(document_id, 0.0), float(payload.get(_INGESTED_AT_KEY, 0.0))
+                    )
+                    enabled[document_id] = enabled.get(document_id, True) and bool(
+                        payload.get(_ENABLED_KEY, True)
+                    )
+                if offset is None:
+                    break
+        except Exception as exc:
+            _logger.error(f"Failed to list documents in '{self.collection_name}': {exc}")
+            raise ValueError(f"Failed to list documents: {exc}") from exc
+
+        newest_first = sorted(
+            counts, key=lambda document_id: (-ingested[document_id], sources[document_id])
+        )
+        return [
+            DocumentInfo(
+                document_id=document_id,
+                source_uri=sources[document_id],
+                chunk_count=counts[document_id],
+                enabled=enabled[document_id],
+            )
+            for document_id in newest_first
+        ]
+
+    async def set_document_enabled(self, document_id: str, enabled: bool) -> int:
+        """Flag every chunk of a document as enabled or disabled for retrieval.
+
+        Args:
+            document_id: Identifier of the document to update.
+            enabled: ``True`` to include the document in retrieval, ``False`` to exclude it.
+
+        Returns:
+            Number of chunks updated; ``0`` when the document is unknown.
+
+        Raises:
+            ValueError: If Qdrant fails while counting or updating.
+        """
+        selector = models.Filter(
+            must=[
+                models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id))
+            ]
+        )
+        try:
+            if not await self.client.collection_exists(self.collection_name):
+                return 0
+            chunk_count = (
+                await self.client.count(self.collection_name, count_filter=selector, exact=True)
+            ).count
+            if chunk_count:
+                await self.client.set_payload(
+                    collection_name=self.collection_name,
+                    payload={_ENABLED_KEY: enabled},
+                    points=selector,
+                )
+        except Exception as exc:
+            _logger.error(f"Failed to update document '{document_id}': {exc}")
+            raise ValueError(f"Failed to update document: {exc}") from exc
+        return chunk_count
+
+    async def delete_document(self, document_id: str) -> int:
+        """Delete every chunk of a document from the collection.
+
+        Args:
+            document_id: Identifier of the document to delete.
+
+        Returns:
+            Number of chunks deleted; ``0`` when the document is unknown.
+
+        Raises:
+            ValueError: If Qdrant fails while counting or deleting.
+        """
+        selector = models.Filter(
+            must=[
+                models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id))
+            ]
+        )
+        try:
+            if not await self.client.collection_exists(self.collection_name):
+                return 0
+            chunk_count = (
+                await self.client.count(self.collection_name, count_filter=selector, exact=True)
+            ).count
+            if chunk_count:
+                await self.client.delete(
+                    collection_name=self.collection_name,
+                    points_selector=models.FilterSelector(filter=selector),
+                )
+        except Exception as exc:
+            _logger.error(f"Failed to delete document '{document_id}': {exc}")
+            raise ValueError(f"Failed to delete document: {exc}") from exc
+        return chunk_count
 
     async def _resolve_chunk_embeddings(self, chunks: list[Chunk]) -> list[list[float]]:
         """Return dense embeddings for all chunks, batch-embedding those without one.
@@ -253,18 +401,16 @@ class QdrantVectorStore(VectorStoreProtocol):
         )
 
     @staticmethod
-    def _build_filter(filters: dict[str, Any]) -> models.Filter | None:
+    def _build_filter(filters: dict[str, Any]) -> models.Filter:
         """Convert domain query filters into a Qdrant Filter.
 
         Args:
             filters: Key-value filter constraints from ``Query.filters``.
 
         Returns:
-            A Qdrant ``Filter`` with ``must`` conditions, or ``None`` if empty.
+            A Qdrant ``Filter`` with the caller's ``must`` conditions that always excludes
+            disabled documents.
         """
-        if not filters:
-            return None
-
         conditions: list[models.Condition] = []
         for raw_key, value in filters.items():
             key = (
@@ -280,14 +426,15 @@ class QdrantVectorStore(VectorStoreProtocol):
                 conditions.append(
                     models.FieldCondition(key=key, match=models.MatchValue(value=value))
                 )
-        return models.Filter(must=conditions)
+        return models.Filter(must=conditions or None, must_not=[_DISABLED_CONDITION])
 
     @staticmethod
-    def _to_payload(chunk: Chunk) -> dict[str, Any]:
+    def _to_payload(chunk: Chunk, ingested_at: float) -> dict[str, Any]:
         """Serialize a Chunk into a Qdrant point payload.
 
         Args:
             chunk: Chunk entity to serialize.
+            ingested_at: Unix time of the upsert, used to list documents newest first.
 
         Returns:
             Dictionary payload stored alongside vectors in Qdrant.
@@ -297,6 +444,7 @@ class QdrantVectorStore(VectorStoreProtocol):
             "document_id": chunk.document_id,
             "text": chunk.text,
             "metadata": chunk.metadata,
+            _INGESTED_AT_KEY: ingested_at,
         }
 
     @staticmethod

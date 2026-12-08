@@ -278,3 +278,32 @@ def test_chunk_excerpt_truncates_long_text_with_ellipsis() -> None:
     assert excerpt.endswith("…")
     assert len(excerpt) <= len(text)
     assert "  " not in excerpt
+
+
+async def test_synthesize_matches_citations_by_overlap_when_llm_gives_no_markers() -> None:
+    """Verify an uncited answer is grounded in the chunk sentence it most resembles."""
+    # Given
+    chunks = [
+        _make_chunk("c1", "Kubernetes schedules pods onto nodes.", source_uri="k8s.md"),
+        _make_chunk(
+            "c2",
+            "Intro text. QR decomposition factors a matrix A into an orthogonal matrix Q "
+            "and an upper triangular matrix R.",
+            source_uri="linalg.pdf",
+        ),
+    ]
+    llm = MockLLM(
+        structured_response=SynthesizedAnswer(
+            answer="QR decomposition decomposes a matrix A into an orthogonal matrix Q and an "
+            "upper triangular matrix R.",
+            citations=[],
+        )
+    )
+
+    # When
+    result = await AnswerSynthesizer(llm).synthesize(_state(chunks))
+
+    # Then
+    assert [c.chunk_id for c in result.citations] == ["c2"]
+    assert result.citations[0].source_uri == "linalg.pdf"
+    assert result.citations[0].quote.startswith("QR decomposition factors a matrix A")

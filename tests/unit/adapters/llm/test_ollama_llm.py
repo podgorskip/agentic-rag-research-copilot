@@ -47,7 +47,12 @@ async def test_generate_text_posts_model_and_prompt() -> None:
     assert text == "pong"
     assert str(requests[0].url) == f"{BASE_URL}/api/generate"
     body = json.loads(requests[0].content)
-    assert body == {"model": "test-model", "prompt": "ping", "stream": False}
+    assert body == {
+        "model": "test-model",
+        "prompt": "ping",
+        "stream": False,
+        "options": {"temperature": 0, "seed": 0},
+    }
 
 
 async def test_generate_text_includes_system_prompt_when_given() -> None:

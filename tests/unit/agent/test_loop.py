@@ -194,7 +194,7 @@ async def test_ask_multi_hop_accumulates_deduplicated_chunks_across_two_rewrites
     ]
 
 
-async def test_ask_returns_best_effort_answer_when_max_loop_count_exhausted() -> None:
+async def test_ask_declines_to_answer_when_max_loop_count_exhausted() -> None:
     # Given
     retrieval = ScriptedRetrievalService([[_chunk("c1")], [], [_chunk("c2")]])
     grader = ScriptedGrader([False, False, False])
@@ -209,12 +209,9 @@ async def test_ask_returns_best_effort_answer_when_max_loop_count_exhausted() ->
     assert response.iterations_taken == 3
     assert len(retrieval.calls) == 3
     assert len(rewriter.calls) == 2
-    assert len(synthesizer.states) == 1
-    final_state = synthesizer.states[0]
-    assert final_state.is_context_sufficient is False
-    assert final_state.loop_count == 2
-    assert [c.id for c in final_state.retrieved_chunks] == ["c1", "c2"]
-    assert response.answer == "answer from 2 chunks"
+    assert synthesizer.states == []
+    assert response.answer.startswith("I can't answer this from the ingested documents")
+    assert response.citations == []
 
 
 async def test_ask_records_latency_metadata_on_step_spans() -> None:

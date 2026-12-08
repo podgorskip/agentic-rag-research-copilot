@@ -18,6 +18,19 @@ class IngestResponse(ImmutableModel):
     chunks_created: int = Field(..., ge=0)
 
 
+class DocumentInfo(ImmutableModel):
+    """An ingested document as seen by the document catalog."""
+
+    document_id: str
+    source_uri: str = Field(..., description="URL or file path the document was ingested from")
+    chunk_count: int = Field(..., ge=0)
+    enabled: bool = Field(..., description="Whether the document takes part in retrieval")
+
+
+class DocumentUpdate(ImmutableModel):
+    enabled: bool = Field(..., description="Include (true) or exclude (false) from retrieval")
+
+
 class AskRequest(ImmutableModel):
     query: str = Field(..., min_length=1, description="User question")
     top_k: int = Field(default=5, ge=1, le=20, description="Number of chunks to retrieve")
